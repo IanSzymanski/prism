@@ -497,9 +497,10 @@ function popup(x, y, items) {
   const r = m.getBoundingClientRect();
   m.style.left = Math.min(x, innerWidth - r.width - 8) + "px";
   m.style.top = Math.min(y, innerHeight - r.height - 8) + "px";
-  const off = () => { m.remove(); document.removeEventListener("mousedown", out, true); };
+  const off = () => { m.remove(); document.removeEventListener("mousedown", out, true); document.removeEventListener("keydown", key, true); };
   const out = e => { if (!m.contains(e.target)) off(); };
-  setTimeout(() => document.addEventListener("mousedown", out, true));
+  const key = e => { if (e.key === "Escape") { e.stopPropagation(); off(); } };
+  setTimeout(() => { document.addEventListener("mousedown", out, true); document.addEventListener("keydown", key, true); });
   m.addEventListener("click", e => { const b = e.target.closest("[data-i]"); if (b) { off(); items[+b.dataset.i].run(); } });
 }
 function pieceMenu(slug, x, y) {
@@ -681,6 +682,15 @@ function events() {
   document.addEventListener("keydown", e => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && S.view !== "design") { e.preventDefault(); act("search"); }
   });
+  // A picture in the words that isn't in the piece's folder shows as a labelled box, never a broken image.
+  document.addEventListener("error", e => {
+    const img = e.target;
+    if (img.tagName !== "IMG" || !img.dataset.fallback) return;
+    const box = document.createElement("span");
+    box.className = "imgmissing";
+    box.textContent = `${img.dataset.fallback} (picture not in this piece's folder yet)`;
+    img.replaceWith(box);
+  }, true);
   const refreshSoon = debounce(slugs => {
     if (S.design) return;
     if (S.view === "piece" && S.slug && (!slugs || slugs.includes(S.slug))) loadPiece(S.slug, true);

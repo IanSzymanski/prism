@@ -5,13 +5,32 @@ import { esc, pfile } from "./util.js";
 function inline(s, slug) {
   let t = esc(s);
   t = t.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, src) => /^(images|formats\/images)\//.test(src) && slug
-    ? `<img alt="${alt}" src="${pfile(slug, src.replace(/&amp;/g, "&"))}">` : `<span class="chip">${alt || "image"}: ${src}</span>`);
+    ? `<img alt="${alt}" src="${pfile(slug, src.replace(/&amp;/g, "&"))}" data-fallback="${alt || "Image"}">` : `<span class="chip">${alt || "image"}: ${src}</span>`);
   t = t.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, (_, txt, href) => `<a data-href="${href}">${txt}</a>`);
   t = t.replace(/`([^`]+)`/g, "<code>$1</code>");
   t = t.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   t = t.replace(/(^|[^*\w])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
   t = t.replace(/\\ /g, " ");
+  t = t.replace(/&lt;!--[\s\S]*?--&gt;/g, "");
   return t;
+}
+
+// A paragraph with the reviewer's flags in it (<!-- CHECK: ... --> after the sentence it flags): the sentence is
+// highlighted and numbered, and each flag follows the paragraph as a callout.
+function flagged(text, slug, counter) {
+  const re = /<!--\s*CHECK:\s*([\s\S]*?)-->/g;
+  let html = "", last = 0, m;
+  const notes = [];
+  while ((m = re.exec(text))) {
+    const before = text.slice(last, m.index).trimEnd();
+    const sm = /^([\s\S]*[.!?]["”’)]?\s+)?([\s\S]*)$/.exec(before);
+    const n = ++counter.n;
+    html += inline(sm[1] || "", slug) + `<mark class="flagged">${inline(sm[2], slug)}</mark><sup class="fn">${n}</sup> `;
+    notes.push(`<span class="flag"><b>Check ${n}</b> ${esc(m[1].trim())}</span>`);
+    last = re.lastIndex;
+  }
+  html += inline(text.slice(last), slug);
+  return `<p>${html.trim()}</p>${notes.join("")}`;
 }
 
 export function render(md, { slug, front = true } = {}) {
@@ -29,10 +48,11 @@ export function render(md, { slug, front = true } = {}) {
     if (chips.length) out.push(`<div class="fm">${chips.join("")}</div>`);
   }
   const lines = body.split("\n");
+  const counter = { n: 0 };
   for (let i = 0; i < lines.length;) {
     const line = lines[i];
     const check = /^\s*<!--\s*CHECK:\s*([\s\S]*?)-->\s*$/.exec(line);
-    if (check) { out.push(`<span class="flag"><b>Check:</b> ${esc(check[1].trim())}</span>`); i++; continue; }
+    if (check) { out.push(`<span class="flag"><b>Check ${++counter.n}</b> ${esc(check[1].trim())}</span>`); i++; continue; }
     if (/^\s*<!--/.test(line)) { while (i < lines.length && !/-->/.test(lines[i])) i++; i++; continue; }
     const h = /^(#{1,4})\s+(.*)$/.exec(line);
     if (h) { const n = Math.min(h[1].length + (front ? 1 : 0), 4); out.push(`<h${n}>${inline(h[2], slug)}</h${n}>`); i++; continue; }
@@ -61,7 +81,8 @@ export function render(md, { slug, front = true } = {}) {
     const para = [];
     while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|>|\||\s*([-*]|\d+\.)\s|\s*<!--)/.test(lines[i])) para.push(lines[i++]);
     if (!para.length) { out.push(`<p>${inline(lines[i], slug)}</p>`); i++; continue; }
-    out.push(`<p>${inline(para.join(" "), slug)}</p>`);
+    const joined = para.join(" ");
+    out.push(/<!--\s*CHECK:/.test(joined) ? flagged(joined, slug, counter) : `<p>${inline(joined, slug)}</p>`);
   }
   return out.join("\n");
 }

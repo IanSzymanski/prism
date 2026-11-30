@@ -169,10 +169,13 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 
 .doc th,.doc td{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top}
 .doc th{color:var(--muted);font-weight:600}
 .doc img{max-width:100%;border-radius:8px}
+.imgmissing{display:flex;align-items:center;justify-content:center;min-height:120px;padding:16px;border:1.5px dashed var(--line);border-radius:8px;background:var(--soft);color:var(--muted);font-size:13px;text-align:center;margin:0 0 12px}
 .doc .fm{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:18px}
 .doc .lede{font-size:17px;color:var(--fg);margin-bottom:12px}
 .flag{display:block;margin:6px 0 12px;padding:8px 12px;border-radius:8px;background:color-mix(in srgb,var(--h2) 14%,transparent);color:var(--t2);font-size:13px;font-style:normal}
-.flag b{font-weight:600}
+.flag b{font-weight:600;margin-right:4px}
+.doc mark.flagged{background:color-mix(in srgb,var(--h2) 22%,transparent);color:inherit;border-radius:3px;padding:0 2px;box-decoration-break:clone}
+.doc sup.fn{color:var(--t2);font-weight:600;font-size:11px;margin-left:2px}
 .claim-VERIFY{color:var(--t1);font-weight:600}.claim-VERIFIED{color:var(--t3);font-weight:600}.claim-ILLUSTRATIVE{color:var(--t2);font-weight:600}
 .files{border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden}
 .frow{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--line);cursor:pointer;font-size:13.5px}

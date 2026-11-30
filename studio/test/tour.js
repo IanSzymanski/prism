@@ -1,0 +1,222 @@
+// A screenshot tour of Studio for reviews and docs: a workspace with pieces at every stage (real builds from the kit, so
+// thumbnails and previews are the real files), then the app driven through the everyday workflows, one screenshot each,
+// with a caption written for someone who has never seen Prism. A stand-in claude answers like Prism would.
+// Usage: xvfb-run -a node test/tour.js <out dir>      (writes NN-name.png and captions.json)
+const { _electron: electron } = require("playwright");
+const fs = require("fs"), os = require("os"), path = require("path");
+const W = require("../lib/workspace");
+const { Kit } = require("../lib/kit");
+
+const ROOT = path.join(__dirname, "..", "..");
+const SAMPLE = path.join(ROOT, "plugin", "prism", "skills", "prism-produce", "kit", "brands", "case-amplify", "tutorial");
+const FIX = path.join(ROOT, "fixtures");
+const OUT = path.resolve(process.argv[2] || "tour");
+const W_ = 1440, H_ = 900;
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "prism-tour-"));
+const captions = [];
+
+function quick(ws, slug, title, fixture, name, extra = {}) {
+  const s = W.createPiece(ws, { title, slug, ...extra });
+  fs.copyFileSync(path.join(FIX, fixture), path.join(ws, s, "formats", `${name}.md`));
+  if (fs.existsSync(path.join(FIX, "images"))) fs.cpSync(path.join(FIX, "images"), path.join(ws, s, "formats", "images"), { recursive: true });
+  return s;
+}
+
+async function workspace() {
+  const ws = W.createWorkspace(path.join(tmp(), "Prism"));
+  fs.mkdirSync(ws, { recursive: true });
+  // A case study in design, built: approved words, three formats.
+  const ch = W.createPiece(ws, { title: "Cedar Hollow case study", slug: "cedar-hollow", files: [path.join(SAMPLE, "notes.md")] });
+  const dir = path.join(ws, ch);
+  fs.copyFileSync(path.join(SAMPLE, "draft", "approved.md"), path.join(dir, "content.md"));
+  fs.copyFileSync(path.join(SAMPLE, "draft", "approved-claims.md"), path.join(dir, "claims.md"));
+  for (const f of ["sheet", "deck", "carousel"]) fs.copyFileSync(path.join(SAMPLE, "draft", "formats", f + ".md"), path.join(dir, "formats", f + ".md"));
+  fs.cpSync(path.join(SAMPLE, "images"), path.join(dir, "formats", "images"), { recursive: true });
+  fs.cpSync(path.join(SAMPLE, "images"), path.join(dir, "images"), { recursive: true });
+  // The same client, a second piece still in proof, with the reviewer's flags.
+  const sup = W.createPiece(ws, { title: "Cedar Hollow: what supervisors saw", slug: "cedar-hollow-supervisors", files: [path.join(SAMPLE, "notes.md")] });
+  const draft = fs.readFileSync(path.join(SAMPLE, "draft", "content.md"), "utf8").replace(/^title: .*$/m, "title: What *supervisors* saw at Cedar Hollow");
+  fs.writeFileSync(path.join(ws, sup, "content.md"), draft);
+  fs.copyFileSync(path.join(SAMPLE, "draft", "claims.md"), path.join(ws, sup, "claims.md"));
+  fs.cpSync(path.join(SAMPLE, "images"), path.join(ws, sup, "images"), { recursive: true });
+  // Quick pieces from the kit's fixtures, in both brands, built.
+  const brief = quick(ws, "paperwork-brief", "The paperwork problem", "sheet-paperwork-brief.md", "sheet");
+  const broch = quick(ws, "maple-ridge-brochure", "Maple Ridge services brochure", "brochure.md", "brochure");
+  const card = quick(ws, "open-house-card", "Spring open house card", "5x7.md", "5x7");
+  const news = quick(ws, "partner-newsletter", "Partner newsletter, December", "html-email-newsletter.md", "html-email");
+  const soc = quick(ws, "maple-ridge-social", "Maple Ridge launch posts", "social.md", "social");
+  const deck = quick(ws, "maple-ridge-deck", "How Maple Ridge cut intake to 2 days", "deck.md", "deck");
+  // Material only: nothing drafted yet.
+  W.createPiece(ws, { title: "Riverside clinic launch", slug: "riverside-launch", notes: "Riverside opens its second clinic on March 2. New hours 7 to 7, walk-ins welcome, Spanish-speaking staff on every shift. Quote from Dr. Alvarez: we built this for the families who couldn't get here before.", outputs: ["social", "html-email"] });
+
+  const kit = new Kit({ settings: {} });
+  const builds = [[ch, "sheet"], [ch, "carousel"], [brief, "sheet"], [broch, "brochure"], [card, "5x7"], [news, "html-email"], [soc, "social"]];
+  for (const [slug, name] of builds) {
+    const r = await kit.build(ws, slug, name, () => {}).catch(e => ({ ok: false, error: e.message }));
+    console.log("built", slug, name, r.ok ? "ok" : "FAILED " + (r.error || r.step));
+  }
+  await kit.boards(ws, ch, ["sheet", "deck", "carousel"]);
+  W.updateOrg(ws, { type: "pin", slug: ch });
+  const q4 = W.updateOrg(ws, { type: "collection.create", name: "Q4 case studies" }).result;
+  for (const s of [ch, sup, deck]) W.updateOrg(ws, { type: "collection.add", id: q4, slug: s });
+  const po = W.updateOrg(ws, { type: "collection.create", name: "Partner outreach" }).result;
+  for (const s of [news, card, soc]) W.updateOrg(ws, { type: "collection.add", id: po, slug: s });
+  // Touch pieces so "recent" reads naturally.
+  const now = Date.now() / 1000;
+  [[ch, 600], [sup, 3600], [news, 7200], [soc, 20000], [card, 90000], [broch, 200000], [brief, 400000], [deck, 600000]].forEach(([s, age]) => {
+    for (const f of fs.readdirSync(path.join(ws, s))) { try { fs.utimesSync(path.join(ws, s, f), now - age, now - age); } catch { /* skip */ } }
+    fs.utimesSync(path.join(ws, s), now - age, now - age);
+  });
+  return ws;
+}
+
+function fakeClaude() {
+  const bin = path.join(tmp(), "claude");
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+if (process.argv.includes("--version")) { console.log("2.1.333 (Claude Code)"); process.exit(0); }
+let input = ""; process.stdin.on("data", d => input += d); process.stdin.on("end", () => {
+  const out = o => process.stdout.write(JSON.stringify(o) + "\\n");
+  const tool = (name, input) => out({ type: "assistant", message: { content: [{ type: "tool_use", id: name + Math.random(), name, input }] } });
+  out({ type: "system", subtype: "init", session_id: "tour" });
+  tool("Skill", { skill: "prism:prism-produce" });
+  tool("Read", { file_path: process.cwd() + "/cedar-hollow/content.md" });
+  tool("Edit", { file_path: process.cwd() + "/cedar-hollow/content.md" });
+  tool("Edit", { file_path: process.cwd() + "/cedar-hollow/formats/sheet.md" });
+  tool("Bash", { command: "bash .prism-kit/run.sh wire formats/sheet.md formats/deck.md formats/carousel.md --out wire" });
+  out({ type: "assistant", message: { content: [{ type: "text", text: "Done. The headline is now \\"How Cedar Hollow won back its afternoons\\" in content.md and in the sheet, deck and carousel. The boards are rebuilt, so design mode shows the new headline. Say done when the layouts look right and I'll build the files." }] } });
+  out({ type: "result", is_error: false, session_id: "tour", total_cost_usd: 0.11 });
+});`);
+  fs.chmodSync(bin, 0o755);
+  return bin;
+}
+
+async function launch(env) {
+  const app = await electron.launch({ executablePath: require("electron"), args: [path.join(__dirname, ".."), "--no-sandbox"], env: { ...process.env, PRISM_STUDIO_TEST: "1", ...env } });
+  const page = await app.firstWindow();
+  await app.evaluate(({ BrowserWindow }, [w, h]) => { const win = BrowserWindow.getAllWindows()[0]; win.setContentSize(w, h); win.center(); }, [W_, H_]);
+  await page.waitForTimeout(500);
+  return { app, page };
+}
+
+(async () => {
+  fs.rmSync(OUT, { recursive: true, force: true });
+  fs.mkdirSync(OUT, { recursive: true });
+  let n = 0;
+  const shot = async (page, name, title, caption) => {
+    const file = `${String(++n).padStart(2, "0")}-${name}.png`;
+    await page.waitForTimeout(350);
+    await page.screenshot({ path: path.join(OUT, file) });
+    captions.push({ file, title, caption });
+  };
+
+  // First run: no workspace yet.
+  {
+    const ud = tmp();
+    const { app, page } = await launch({ PRISM_STUDIO_USER_DATA: ud });
+    await page.waitForSelector(".welcome");
+    await shot(page, "first-run", "First launch", "The first thing you see after installing. Nothing is set up yet: you pick where your work lives.");
+    await app.close();
+  }
+
+  const ws = await workspace();
+  const ud = tmp();
+  fs.writeFileSync(path.join(ud, "settings.json"), JSON.stringify({ claudePath: fakeClaude() }));
+  const { app, page } = await launch({ PRISM_STUDIO_USER_DATA: ud, PRISM_STUDIO_WORKSPACE: ws });
+  try {
+    await page.waitForSelector(".card");
+    await page.waitForFunction(() => /Case Amplify/.test(document.querySelector(".side").textContent), null, { timeout: 30000 });
+    await shot(page, "library", "Library", "A workspace with nine pieces at different stages (in proof, in design, built). Thumbnails are the real built files.");
+    await page.click("[data-act=layout][data-v=list]");
+    await shot(page, "library-list", "Library, list view", "The same library as a list.");
+    await page.click("[data-act=layout][data-v=grid]");
+    await page.click("[data-act=filter][data-type=collection]");
+    await shot(page, "collection", "A collection", "Clicked the collection 'Q4 case studies' in the sidebar.");
+    await page.click("[data-act=filter][data-type=all]");
+    await page.fill("#q", "maple");
+    await page.waitForSelector("#results .res");
+    await shot(page, "search", "Search", "Typed 'maple' in the search box at the top.");
+    await page.keyboard.press("Escape");
+    await page.fill("#q", "");
+    await page.click(".card[data-slug=maple-ridge-brochure]", { button: "right" });
+    await shot(page, "context-menu", "Right-click a piece", "Right-clicked a card in the library.");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".ctx", { state: "detached" });
+    await page.click(".top [data-act=new-piece]");
+    await page.fill("#np-title", "Riverside clinic opening");
+    await page.click('#np-type .opt[data-v="Announcement"]');
+    await page.click('.opt[data-out="social"]');
+    await page.click('.opt[data-out="html-email"]');
+    await page.fill("#np-aud", "Families in the Riverside neighborhood");
+    await page.fill("#np-notes", "Riverside opens its second clinic on March 2. New hours 7 to 7, walk-ins welcome, Spanish-speaking staff on every shift.");
+    await shot(page, "new-piece", "Starting a new piece", "Clicked New piece and filled in the form (not submitted yet).");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".dialog", { state: "detached" });
+    await page.click(".card[data-slug=cedar-hollow]");
+    await page.waitForSelector(".phead h1");
+    await page.waitForSelector(".fmt");
+    await shot(page, "piece", "Opening a piece", "Opened the Cedar Hollow case study from the library.");
+    await page.click(".tabs button[data-v=formats]");
+    await page.waitForSelector("img.prev");
+    await shot(page, "piece-formats", "Its formats and files", "The Formats tab of the same piece: each output, what was built, and a preview.");
+    await page.fill("#say", "Make the headline shorter.");
+    await page.click("[data-act=send]");
+    await page.waitForSelector(".dn", { timeout: 15000 });
+    await shot(page, "claude", "Asking for a change", "Typed a change request in the panel on the right and sent it.");
+
+    await page.click("[data-act=back]");
+    await page.click(".card[data-slug=cedar-hollow-supervisors]");
+    await page.waitForSelector(".phead h1");
+    await page.click(".tabs button[data-v=words]");
+    await page.waitForSelector(".doc .flag");
+    await page.evaluate(() => { const m = document.querySelector(".doc mark.flagged"); m.scrollIntoView({ block: "center" }); });
+    await shot(page, "proof", "Proofing the words", "Opened a piece that is waiting for approval and went to its Words tab.");
+
+    await page.click("[data-act=back]");
+    await page.click(".card[data-slug=cedar-hollow]");
+    await page.waitForSelector(".phead [data-act=design]");
+    await page.click(".phead [data-act=design]");
+    await page.waitForSelector(".stage iframe");
+    await page.click("#d-tabs button[data-v=sheet]");
+    await page.waitForFunction(() => /no changes/.test(document.querySelector("#d-status").textContent), null, { timeout: 60000 });
+    const board = page.frameLocator(".stage iframe");
+    await shot(page, "design", "Design mode", "Clicked Design mode on the piece, then the Sheet tab.");
+    await board.locator('[data-block="b03"]').click({ position: { x: 20, y: 10 } });
+    await page.waitForSelector(".insp [data-d=down]");
+    await shot(page, "design-select", "Selecting a block", "Clicked the 'The problem' heading on the page.");
+    await page.click(".insp [data-d=down]");
+    await page.click(".insp [data-d=down]");
+    await board.locator('[data-block="b02"] p').first().dblclick();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" Every county now has a supervisor on call.");
+    await shot(page, "design-edit", "Editing words on the page", "Moved that heading down twice, then double-clicked a paragraph and typed at its end.");
+    await page.keyboard.press("Enter");
+    await page.click("#d-save");
+    await page.waitForSelector(".rep", { timeout: 60000 });
+    await shot(page, "design-saved", "Saving", "Clicked Save changes.");
+    await page.click("#d-tabs button[data-v=carousel]");
+    await page.waitForFunction(() => /no changes/.test(document.querySelector("#d-status").textContent), null, { timeout: 60000 });
+    await shot(page, "design-carousel", "A multi-panel format", "Switched to the Carousel tab in design mode.");
+    await page.click("[data-d=back]");
+    await page.waitForSelector(".phead h1");
+
+    await page.click("[data-act=settings]");
+    await page.waitForSelector(".chk", { timeout: 20000 });
+    await shot(page, "settings", "Settings", "Opened Settings from the sidebar.");
+    await page.keyboard.press("Escape");
+
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.click("[data-act=back]");
+    await page.waitForSelector(".card");
+    await shot(page, "dark-library", "Dark mode", "The library with the computer set to dark mode.");
+    await page.click(".card[data-slug=cedar-hollow]");
+    await page.waitForSelector(".phead [data-act=design]");
+    await page.click(".phead [data-act=design]");
+    await page.waitForSelector(".stage iframe");
+    await page.waitForFunction(() => /no changes/.test(document.querySelector("#d-status").textContent), null, { timeout: 60000 });
+    await shot(page, "dark-design", "Design mode, dark", "Design mode with the computer set to dark mode.");
+  } finally {
+    fs.writeFileSync(path.join(OUT, "captions.json"), JSON.stringify(captions, null, 1));
+    await app.close();
+  }
+  console.log(`tour: ${captions.length} screenshots in ${OUT}`);
+})().catch(e => { console.error(e); process.exit(1); });
