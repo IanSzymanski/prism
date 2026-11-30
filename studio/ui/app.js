@@ -168,7 +168,7 @@ function renderLibrary() {
       <div class="mini">${thumb(p) || icon(KIND_ICON[(p.formats[0] || {}).kind] || "note")}</div>
       <div><b>${p.pinned ? icon("push-pin", "sm") + " " : ""}${esc(p.title)}</b><span class="small muted">${esc(p.slug)}</span></div>
       <div>${stagePill(p)}</div>
-      <div class="small muted">${p.brand || defaultBrand() ? esc(brandName(p.brand || defaultBrand())) + " · " : ""}${p.formats.length ? plural(p.formats.length, "format") : "no formats"}</div>
+      <div class="small muted">${esc([brandName(p.brand || defaultBrand()), p.formats.length ? plural(p.formats.length, "format") : "no formats"].filter(Boolean).join(" · "))}</div>
       <div class="small muted">${ago(p.updated)}</div></div>`).join("")}</div>`;
   }
   return head + `<div class="grid">${list.map(p => `<div class="card" data-act="piece" data-slug="${esc(p.slug)}" draggable="true" title="${esc(p.title)}">
@@ -176,7 +176,7 @@ function renderLibrary() {
     ${p.pinned ? `<span class="pin">${icon("push-pin", "sm")}</span>` : ""}
     <div class="bd"><div class="tt">${esc(p.title)}</div>
       <div class="mt">${stagePill(p)}${p.checks && p.stage === "draft" ? `<span class="chip">${plural(p.checks, "flag")}</span>` : ""}</div>
-      <div class="mt">${esc(brandName(p.brand || defaultBrand()) || "")}${p.formats.length ? ` · ${plural(p.formats.length, "format")}` : ""} · ${ago(p.updated)}</div></div></div>`).join("")}</div>`;
+      <div class="mt">${esc([brandName(p.brand || defaultBrand()), p.formats.length ? plural(p.formats.length, "format") : "", ago(p.updated)].filter(Boolean).join(" · "))}</div></div></div>`).join("")}</div>`;
 }
 
 function renderContent() {

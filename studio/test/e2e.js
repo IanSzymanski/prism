@@ -94,6 +94,20 @@ async function drag(target, fromSel, toSel, where = "before") {
     assert.match(await page.textContent(".phead h1"), /Cedar Hollow/);
     assert.equal(await page.locator(".fmt").count(), 3);
     await shot("03-piece");
+
+    step("layout fills the window and scrolls");
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1100, 640));
+    await page.waitForTimeout(400);
+    const lay = await page.evaluate(() => {
+      const c = document.querySelector(".content");
+      c.scrollTop = 300;
+      return { shell: document.querySelector(".shell").getBoundingClientRect().height, win: innerHeight, page: document.documentElement.scrollHeight, overflow: c.scrollHeight - c.clientHeight, scrolled: c.scrollTop };
+    });
+    assert.equal(Math.round(lay.shell), lay.win, "the app fills the window to the bottom");
+    assert.ok(lay.page <= lay.win, "the page itself never scrolls; its panes do");
+    assert.ok(lay.overflow > 0 && lay.scrolled > 0, "a piece taller than the window scrolls");
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1380, 880));
+    await page.waitForTimeout(300);
     await page.click(".tabs button[data-v=words]");
     await page.waitForSelector(".doc h1");
     await page.waitForSelector("#claude .compose textarea");
