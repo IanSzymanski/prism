@@ -1,0 +1,98 @@
+{
+  "name": "prism-studio",
+  "productName": "Prism Studio",
+  "version": "0.1.0",
+  "description": "A desktop home for Prism pieces: make them with Claude, keep them as local files, organize them, open design mode and build every output with the Prism kit.",
+  "main": "main.js",
+  "private": true,
+  "author": "Ian",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/IanSzymanski/prism.git",
+    "directory": "studio"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/lib.test.js",
+    "test:e2e": "node test/e2e.js",
+    "icons": "node build/make-icons.js",
+    "dist": "electron-builder --publish never",
+    "dist:mac": "electron-builder --mac --publish never",
+    "dist:win": "electron-builder --win --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.3.3",
+    "electron-builder": "26.18.1",
+    "playwright": "1.63.0"
+  },
+  "build": {
+    "appId": "com.prism.studio",
+    "productName": "Prism Studio",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "lib/**",
+      "ui/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../plugin/prism",
+        "to": "plugin/prism",
+        "filter": [
+          "**/*",
+          "!**/node_modules/**",
+          "!**/mods/**",
+          "!**/cache/**",
+          "!**/__pycache__/**",
+          "!**/env.sh",
+          "!**/.ready-*",
+          "!**/.setup.lock",
+          "!**/.kit-stamp",
+          "!**/.launch-error"
+        ]
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Office",
+      "icon": "build/icon.png"
+    }
+  }
+}

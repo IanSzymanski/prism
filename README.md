@@ -78,6 +78,10 @@ Two brands come bundled with the plugin: Case Amplify (the default) and Prism's 
 
 Start with `/prism-interview` to answer every question up front.
 
+### Prism Studio, the desktop app
+
+[Prism Studio](studio/README.md) is a Mac and Windows app for working with Prism on your own computer. It keeps every piece in a workspace folder as plain files and organizes them (stages, pins, collections, brands, an archive). It finds and opens Prism files, opens design mode for any piece, builds the outputs with the same kit, and talks to Claude Code about each piece, or copies the message for a Cowork task.
+
 ## What you need
 
 - Claude with plugins. Builds run in Claude's own environment; the kit installs what each output needs the first time it is built.
@@ -90,6 +94,7 @@ Start with `/prism-interview` to answer every question up front.
 | Path | What |
 |---|---|
 | `plugin/prism/` | The plugin: its skills, agents, commands and the build kit. `plugin/prism/README.md` is the guide that ships with it. |
+| `studio/` | Prism Studio, the desktop app (Electron) that ships the plugin and runs its kit on your computer. |
 | `fixtures/`, `tests/` | One sample of every output, used for regression builds, and the test suites. |
 | `guide/` | The user guide, built as a sheet. |
 | `tools/` | Release and maintenance tools (`build.py` stamps a version and zips the plugin). |

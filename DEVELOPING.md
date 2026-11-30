@@ -64,6 +64,7 @@ Also:
 | `tools/` | `build.py` (stamps the version, checks the tutorial, zips the plugin into `dist/`), `check-tutorial.py`, `pin-profile.js`, `add-brand.py`, `brand-art/` |
 | `fonttools/` | `add_arrows.py`, which added ← → ↑ ↓ to the kit fonts |
 | `chatgpt/` | **Deprecated.** The frozen ChatGPT edition builder; not updated or built |
+| `studio/` | Prism Studio, the desktop app: an Electron shell around the plugin and its kit (workspace library, design mode on the kit's boards, builds, Claude Code). Its own README, tests and packaging; `.github/workflows/studio.yml` tests it and builds the Mac and Windows installers |
 
 Brands today: run `run.sh brands` (it marks the default and lists onboarding drafts). A piece picks one with `brand:` in its front matter. Core never names a brand: a brand's identifying words live in its profile's `identity.terms`, and `tests/core-brand-free.test.py` keeps them out of core.
 
@@ -149,6 +150,8 @@ python3 tests/tutorial.test.py         # the tutorial and walkthrough still desc
 python3 tests/readme.test.py           # DEVELOPING.md still names every run.sh command and test suite; README.md points here; agent copies match
 python3 tests/core-brand-free.test.py  # no brand is named in core; defaults come from the profiles
 ```
+
+**Prism Studio** (`studio/`) has its own suites: `npm test` (the library, including a real board read-back and sheet build through the kit) and `xvfb-run -a npm run test:e2e` (the app driven end to end). Studio reads what the kit writes (`wire/<format>/wire.json`'s `sourceHash`, `.prism/state.json`, `run.sh tag`, `wire-diff`'s report lines), so a change to those keeps `studio/lib` in step; `.github/workflows/studio.yml` runs both on every pull request that touches `studio/` or `plugin/`.
 
 **CI** (`.github/workflows/ci.yml`) runs every suite on each pull request and push to main, with the kit set up as a workspace would (`run.sh setup all`); the website illustration suite and the check of core blocks with WordPress's own block library (`PRISM_WP_MODULES`) run nightly and from **Actions > CI > Run workflow**.
 
