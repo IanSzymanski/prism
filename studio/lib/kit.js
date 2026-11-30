@@ -1,0 +1,159 @@
+// Running the Prism kit for a workspace: Studio ships the plugin, syncs its kit into <workspace>/.prism-kit (the same copy
+// Prism's skills use), and sends every build, board and check through .prism-kit/run.sh, exactly as the skills do.
+const { spawn } = require("child_process");
+const fs = require("fs"), path = require("path");
+const E = require("./env");
+const W = require("./workspace");
+
+// The plugin Studio uses: a folder chosen in Settings, else the copy bundled with the app, else this repository's.
+function pluginDir(settings = {}, resourcesPath) {
+  const cands = [settings.pluginDir, resourcesPath && path.join(resourcesPath, "plugin", "prism"), path.join(__dirname, "..", "..", "plugin", "prism")];
+  return cands.filter(Boolean).find(d => fs.existsSync(path.join(d, ".claude-plugin", "plugin.json"))) || null;
+}
+const kitSource = plugin => path.join(plugin, "skills", "prism-produce", "kit");
+function pluginVersion(plugin) {
+  try { return JSON.parse(fs.readFileSync(path.join(plugin, ".claude-plugin", "plugin.json"), "utf8")).version; } catch { return null; }
+}
+
+// One process, its output passed on line by line. Resolves with the exit code and every line.
+function run(bin, args, { cwd, onLine, env, input, timeoutMs = 15 * 60 * 1000 } = {}) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try { child = spawn(bin, args, { cwd, env: env || E.env(), windowsHide: true }); } catch (e) { return reject(e); }
+    const lines = [], tails = { stdout: "", stderr: "" };
+    const feed = stream => chunk => {
+      const parts = (tails[stream] + chunk.toString("utf8")).split(/\r?\n/);
+      tails[stream] = parts.pop();
+      for (const text of parts) { lines.push({ stream, text }); onLine && onLine({ stream, text }); }
+    };
+    child.stdout.on("data", feed("stdout"));
+    child.stderr.on("data", feed("stderr"));
+    const timer = setTimeout(() => { child.kill(); lines.push({ stream: "stderr", text: "stopped: took longer than the time limit" }); }, timeoutMs);
+    child.on("error", e => { clearTimeout(timer); reject(e); });
+    child.on("close", code => {
+      clearTimeout(timer);
+      for (const s of ["stdout", "stderr"]) if (tails[s]) { lines.push({ stream: s, text: tails[s] }); onLine && onLine({ stream: s, text: tails[s] }); }
+      resolve({ code, lines, text: lines.map(l => l.text).join("\n") });
+    });
+    if (input != null) child.stdin.end(input); else child.stdin.end();
+  });
+}
+
+const OUT = {
+  sheet: (f, tag) => `out/${tag}.pdf`,
+  deck: (f, tag) => `out/${tag}.pptx`,
+  social: f => `out/${f}`,
+  blog: f => `out/${f}`,
+  email: f => `out/${f}`,
+  illustration: f => `out/${f}`,
+  web: f => `out/${f}`,
+};
+
+class Kit {
+  constructor({ settings = {}, resourcesPath } = {}) {
+    this.settings = settings;
+    this.resourcesPath = resourcesPath;
+    this.synced = new Set();
+  }
+  plugin() {
+    const p = pluginDir(this.settings, this.resourcesPath);
+    if (!p) throw new Error("Prism's plugin folder wasn't found. Choose it in Settings.");
+    return p;
+  }
+  bash() {
+    const b = E.which("bash", this.settings.bashPath);
+    if (!b) throw new Error(E.isWin ? "Bash wasn't found. Install Git for Windows (it includes Git Bash), or set its path in Settings." : "Bash wasn't found on this computer.");
+    return b;
+  }
+  info() {
+    const plugin = pluginDir(this.settings, this.resourcesPath);
+    return { plugin, version: plugin ? pluginVersion(plugin) : null, bundled: !!(plugin && this.resourcesPath && plugin.startsWith(this.resourcesPath)) };
+  }
+  // The workspace's kit, brought up to date once per Studio session (sync.sh replaces an older or edited copy).
+  async sync(ws, onLine) {
+    if (this.synced.has(ws) && fs.existsSync(path.join(ws, ".prism-kit", "run.sh"))) return { code: 0, lines: [] };
+    const r = await run(this.bash(), [E.toBash(path.join(kitSource(this.plugin()), "sync.sh")), E.toBash(path.join(ws, ".prism-kit"))], { cwd: ws, onLine });
+    if (r.code !== 0) throw new Error("The Prism kit couldn't be set up in this workspace:\n" + r.text);
+    this.synced.add(ws);
+    return r;
+  }
+  async runKit(ws, args, opts = {}) {
+    await this.sync(ws, opts.onLine);
+    return run(this.bash(), [E.toBash(path.join(ws, ".prism-kit", "run.sh")), ...args], { cwd: opts.cwd || ws, onLine: opts.onLine });
+  }
+  async json(ws, args) {
+    const r = await this.runKit(ws, [...args, "--json"]);
+    if (r.code !== 0) throw new Error(r.text);
+    const text = r.lines.filter(l => l.stream === "stdout").map(l => l.text).join("\n");
+    return JSON.parse(text.slice(text.search(/[[{]/)));
+  }
+  brands(ws) { return this.json(ws, ["brands"]); }
+  packages(ws) { return this.json(ws, ["packages"]); }
+
+  // Build one format the way the produce skill does: build (the kit's number check runs inside it), verify, record the
+  // export, and a preview sheet for page formats. Films are made in Claude Motion, not here.
+  async build(ws, slug, name, onLine = () => {}) {
+    const dir = W.resolvePiece(ws, slug);
+    const file = path.join(dir, "formats", `${name}.md`);
+    if (!fs.existsSync(file)) throw new Error(`formats/${name}.md doesn't exist`);
+    const fm = W.frontMatter(fs.readFileSync(file, "utf8")).data;
+    const kind = W.formatKind(name, fm);
+    if (kind === "motion") throw new Error("Films are made in Claude Motion. Ask Claude to make the film from this format file.");
+    if (!kind || !OUT[kind]) throw new Error(`Studio doesn't know how to build formats/${name}.md`);
+    await this.sync(ws, onLine);
+    const naming = require(path.join(kitSource(this.plugin()), "naming.js"));
+    const tag = naming.tagFor(file);
+    const target = OUT[kind](name, tag);
+    const cmd = kind === "email" ? "email" : kind;
+    onLine({ stream: "info", text: `Building ${name} → ${target}` });
+    const b = await this.runKit(ws, [cmd, `formats/${name}.md`, target], { cwd: dir, onLine });
+    if (b.code !== 0) return { ok: false, step: "build", target, log: b.text };
+    onLine({ stream: "info", text: "Verifying" });
+    const v = await this.runKit(ws, ["verify", target], { cwd: dir, onLine });
+    const verified = v.code === 0 && !/^FAIL/m.test(v.text);
+    if (verified) {
+      await this.runKit(ws, ["state", slug, "export", name, path.join(dir, target)], { cwd: ws, onLine });
+      if (kind === "sheet") await this.runKit(ws, ["preview", `out/${tag}-preview.png`, target], { cwd: dir, onLine });
+    }
+    return { ok: verified, step: verified ? "done" : "verify", target, tag };
+  }
+
+  // Design-mode boards for one or more formats, written to <piece>/wire/<format>/ (no canvas).
+  async boards(ws, slug, names, onLine) {
+    const dir = W.resolvePiece(ws, slug);
+    const list = (names && names.length ? names : W.pieceDetail(ws, slug).formats.map(f => f.name)).filter(n => fs.existsSync(path.join(dir, "formats", `${n}.md`)));
+    if (!list.length) throw new Error("This piece has no format files yet.");
+    const r = await this.runKit(ws, ["wire", ...list.map(n => `formats/${n}.md`), "--out", "wire"], { cwd: dir, onLine });
+    if (r.code !== 0) throw new Error("The boards couldn't be built:\n" + r.text);
+    return list;
+  }
+
+  // Read an edited board back into its format file (moves and removals applied, vet run), and report every change.
+  async readBack(ws, slug, name, editedPath, { confirmRemovals = false, onLine } = {}) {
+    const dir = W.resolvePiece(ws, slug);
+    const args = ["wire-diff", `wire/${name}/`, path.relative(dir, editedPath).split(path.sep).join("/"), "--apply", `formats/${name}.md`];
+    if (confirmRemovals) args.push("--confirm-removals");
+    const r = await this.runKit(ws, args, { cwd: dir, onLine });
+    return { code: r.code, stopped: r.code === 3, report: parseReport(r.text), text: r.text };
+  }
+
+  stateShow(ws, slug) { return this.json(ws, ["state", slug, "show"]); }
+}
+
+// wire-diff's report as items: one per change, with the type that says who applies it.
+const TYPES = ["NOT CARRIED", "MOVED", "REMOVED", "REORDER", "EDITED", "LINK", "ADDED", "STOP"];
+function parseReport(text) {
+  const items = [];
+  let vet = false;
+  for (const line of String(text || "").split(/\r?\n/)) {
+    if (/^-- vet --/.test(line)) { vet = true; continue; }
+    const type = TYPES.find(t => line.startsWith(t + " ") || line === t);
+    if (type && !vet) { items.push({ type, text: line.slice(type.length).trim(), applied: type === "MOVED" || type === "REMOVED" }); continue; }
+    if (/^\s+(was|now):/.test(line) && items.length && !vet) { items[items.length - 1].text += "\n" + line.trim(); continue; }
+    if (!line.trim()) continue;
+    items.push({ type: vet ? "VET" : /^wrote /.test(line) ? "WROTE" : /^No changes/.test(line) ? "NONE" : "NOTE", text: line.trim(), applied: false });
+  }
+  return items;
+}
+
+module.exports = { Kit, run, pluginDir, kitSource, pluginVersion, parseReport };

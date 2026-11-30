@@ -2,6 +2,10 @@
 dist/
 chatgpt/prism/
 
+# Prism Studio: its packages and the installers electron-builder makes
+studio/node_modules/
+studio/dist/
+
 # Kit caches and per-machine setup (setup.sh recreates them)
 plugin/prism/skills/prism-produce/kit/cache/
 plugin/prism/skills/prism-produce/kit/node_modules/

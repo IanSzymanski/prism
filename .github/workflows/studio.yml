@@ -1,0 +1,82 @@
+# Prism Studio, the desktop app (studio/): its tests on every pull request that touches it or the plugin it ships, and the
+# Mac and Windows installers on demand (Actions > Studio > Run workflow), attached to the run as artifacts.
+name: Studio
+on:
+  pull_request:
+    paths: ["studio/**", "plugin/**", ".github/workflows/studio.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: studio-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: studio
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: studio/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: System tools (pandoc, poppler, a virtual display)
+        run: sudo apt-get update -q && sudo apt-get install -y -q pandoc poppler-utils xvfb
+      - name: Install
+        run: npm ci
+      - name: Chromium for Studio's Playwright and the kit's
+        run: |
+          npx playwright install --with-deps chromium
+          npx --yes "playwright@$(node -p "require('../plugin/prism/skills/prism-produce/kit/package.json').dependencies.playwright")" install chromium
+      - name: Library tests (a real board, read-back and sheet build with the kit)
+        run: npm test
+      - name: End to end (the app itself, under a virtual display)
+        run: xvfb-run -a npm run test:e2e
+
+  installers:
+    needs: test
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            script: dist:mac
+            files: studio/dist/*.dmg
+            name: prism-studio-mac
+          - os: windows-2022
+            script: dist:win
+            files: studio/dist/*.exe
+            name: prism-studio-windows
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: studio
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: studio/package-lock.json
+      - name: Install
+        run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      - name: Build the installer (unsigned)
+        run: npm run ${{ matrix.script }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error

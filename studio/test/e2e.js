@@ -1,0 +1,235 @@
+// Drives the real app: a workspace with sample pieces, the library, search, a piece, design mode (move, retype, save
+// through the kit's read-back), a build, a new piece, a collection, opening a file from elsewhere and a Claude turn (a
+// stand-in claude that speaks stream-json). Run under a display: xvfb-run -a node test/e2e.js
+// PRISM_STUDIO_SHOTS=<dir> keeps a screenshot of each screen.
+const { _electron: electron } = require("playwright");
+const fs = require("fs"), os = require("os"), path = require("path");
+const assert = require("node:assert/strict");
+const W = require("../lib/workspace");
+
+const SAMPLE = path.join(__dirname, "..", "..", "plugin", "prism", "skills", "prism-produce", "kit", "brands", "case-amplify", "tutorial");
+const SHOTS = process.env.PRISM_STUDIO_SHOTS;
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "prism-e2e-"));
+
+function workspace() {
+  const ws = W.createWorkspace(tmp());
+  const design = W.createPiece(ws, { title: "Cedar Hollow", slug: "cedar-hollow" });
+  const dir = path.join(ws, design);
+  fs.copyFileSync(path.join(SAMPLE, "draft", "approved.md"), path.join(dir, "content.md"));
+  fs.copyFileSync(path.join(SAMPLE, "draft", "approved-claims.md"), path.join(dir, "claims.md"));
+  for (const f of ["sheet", "deck", "carousel"]) fs.copyFileSync(path.join(SAMPLE, "draft", "formats", f + ".md"), path.join(dir, "formats", f + ".md"));
+  fs.cpSync(path.join(SAMPLE, "images"), path.join(dir, "formats", "images"), { recursive: true });
+  fs.cpSync(path.join(SAMPLE, "images"), path.join(dir, "images"), { recursive: true });
+  fs.copyFileSync(path.join(SAMPLE, "notes.md"), path.join(dir, "source", "notes.md"));
+  const draft = W.createPiece(ws, { title: "Harbor Point draft", files: [path.join(SAMPLE, "notes.md")] });
+  fs.copyFileSync(path.join(SAMPLE, "draft", "content.md"), path.join(ws, draft, "content.md"));
+  fs.copyFileSync(path.join(SAMPLE, "draft", "claims.md"), path.join(ws, draft, "claims.md"));
+  W.createPiece(ws, { title: "Spring open house invite", notes: "Open house on April 9, 5 to 7 pm, at the Riverside office.", outputs: ["5x7"] });
+  return ws;
+}
+
+function fakeClaude() {
+  const bin = path.join(tmp(), "claude");
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+if (process.argv.includes("--version")) { console.log("9.9.9 (Claude Code)"); process.exit(0); }
+let input = ""; process.stdin.on("data", d => input += d); process.stdin.on("end", () => {
+  const out = o => process.stdout.write(JSON.stringify(o) + "\\n");
+  out({ type: "system", subtype: "init", session_id: "e2e" });
+  out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Skill", input: { skill: "prism:prism-produce" } }] } });
+  setTimeout(() => {
+    out({ type: "assistant", message: { content: [{ type: "text", text: "Got it: " + input.split("\\n")[0].slice(0, 80) }] } });
+    out({ type: "result", is_error: false, session_id: "e2e", total_cost_usd: 0.02 });
+  }, 300);
+});`);
+  fs.chmodSync(bin, 0o755);
+  return bin;
+}
+
+
+// Playwright's drag emulation doesn't reach Electron windows, so drags send the events a real one sends, through the app's handlers.
+async function drag(target, fromSel, toSel, where = "before") {
+  await target.evaluate(([a, b, w]) => {
+    const fromEl = document.querySelector(a), toEl = document.querySelector(b), dt = new DataTransfer();
+    const r = toEl.getBoundingClientRect(), y = w === "before" ? r.top + 3 : r.bottom - 3;
+    fromEl.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: dt }));
+    toEl.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 10, clientY: y }));
+    toEl.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 10, clientY: y }));
+    toEl.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 10, clientY: y }));
+    fromEl.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer: dt }));
+  }, [fromSel, toSel, where]);
+}
+
+(async () => {
+  const ws = workspace();
+  const userData = tmp();
+  fs.writeFileSync(path.join(userData, "settings.json"), JSON.stringify({ claudePath: fakeClaude() }));
+  if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
+  const app = await electron.launch({
+    executablePath: require("electron"), args: [path.join(__dirname, ".."), "--no-sandbox"],
+    env: { ...process.env, PRISM_STUDIO_TEST: "1", PRISM_STUDIO_USER_DATA: userData, PRISM_STUDIO_WORKSPACE: ws },
+  });
+  const page = await app.firstWindow();
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  page.on("console", m => { if (m.type() === "error" && !/favicon/.test(m.text())) errors.push(m.text()); });
+  const shot = async name => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, name + ".png") }); };
+  const step = (n) => console.log("·", n);
+  try {
+    step("library");
+    await page.waitForSelector(".card", { timeout: 20000 });
+    assert.equal(await page.locator(".card").count(), 3);
+    await page.waitForFunction(() => document.querySelector(".side") && /Case Amplify/.test(document.querySelector(".side").textContent), null, { timeout: 30000 });
+    await shot("01-library");
+
+    step("search");
+    await page.fill("#q", "41%");
+    await page.waitForSelector("#results .res");
+    assert.ok(await page.locator("#results h5", { hasText: "In the words" }).count());
+    await shot("02-search");
+    await page.keyboard.press("Escape");
+
+    step("piece");
+    await page.click(".card[data-slug=cedar-hollow]");
+    await page.waitForSelector(".phead h1");
+    assert.match(await page.textContent(".phead h1"), /Cedar Hollow/);
+    assert.equal(await page.locator(".fmt").count(), 3);
+    await shot("03-piece");
+    await page.click(".tabs button[data-v=words]");
+    await page.waitForSelector(".doc h1");
+    await page.waitForSelector("#claude .compose textarea");
+    await shot("04-words");
+
+    step("claude");
+    await page.fill("#say", "Make the headline shorter.");
+    await page.click("[data-act=send]");
+    await page.waitForSelector(".msg.assistant", { timeout: 15000 });
+    assert.match(await page.textContent(".msg.assistant"), /Got it: Make the headline shorter\./);
+    await page.waitForSelector(".dn", { timeout: 10000 });
+    assert.ok(fs.existsSync(path.join(ws, "cedar-hollow", ".prism", "studio-chat.jsonl")));
+
+    step("design mode: move a block");
+    await page.click(".phead [data-act=design]");
+    await page.waitForSelector(".stage iframe", { timeout: 60000 });
+    const board = page.frameLocator(".stage iframe");
+    await board.locator('[data-block="b03"]').waitFor({ timeout: 60000 });
+    await page.waitForSelector(".ol");
+    await page.click("#d-tabs button[data-v=sheet]");
+    await page.waitForFunction(() => document.querySelector("#d-tabs button.on").dataset.v === "sheet" && /no changes/.test(document.querySelector("#d-status").textContent), null, { timeout: 60000 });
+    await board.locator('[data-block="b03"]').waitFor({ timeout: 60000 });
+    await shot("05-design");
+    const before = fs.readFileSync(path.join(ws, "cedar-hollow", "formats", "sheet.md"), "utf8");
+    await board.locator('[data-block="b03"]').click({ position: { x: 20, y: 10 } });
+    await page.waitForSelector(".insp [data-d=down]");
+    await page.click(".insp [data-d=down]");
+    await page.click(".insp [data-d=down]");
+    assert.match(await page.textContent("#d-status"), /unsaved/);
+    await page.click("#d-save");
+    await page.waitForSelector(".rep.applied", { timeout: 60000 });
+    assert.match(await page.textContent(".report"), /MOVED/);
+    assert.notEqual(fs.readFileSync(path.join(ws, "cedar-hollow", "formats", "sheet.md"), "utf8"), before);
+    await shot("06-design-saved");
+
+    step("design mode: retype words");
+    await board.locator('[data-block="b02"] p').first().dblclick();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" Plus one new sentence.");
+    await page.keyboard.press("Enter");
+    await page.click("#d-save");
+    await page.waitForSelector(".rep.claude", { timeout: 60000 });
+    assert.match(await page.textContent(".report"), /EDITED/);
+    await page.click("[data-d=to-claude]");
+    await page.waitForTimeout(800);
+    await shot("07-design-edited");
+
+    step("design mode: drag a block on the board");
+    const blocks = async () => board.locator("[data-wire-root] > [data-block]").evaluateAll(els => els.map(e => e.getAttribute("data-block")));
+    const order = await blocks();
+    const from = order.find(id => /^b\d\d$/.test(id) && id !== order[order.length - 1]);
+    const last = order[order.length - 1];
+    const frame = page.frames().find(f => f.url() === "about:srcdoc");
+    await drag(frame, `[data-block="${from}"]`, `[data-block="${last}"]`, "before");
+    let after = await blocks();
+    assert.equal(after[after.length - 2], from, "dragging on the board puts the block where it was dropped");
+    await page.click("[data-d=undo]");
+    assert.deepEqual(await blocks(), order, "undo puts it back");
+    await drag(page, `.ol[data-ol="${from}"]`, `.ol[data-ol="${last}"]`, "after");
+    after = await blocks();
+    assert.notDeepEqual(after, order, "dragging in the outline reorders blocks");
+    await page.click("[data-d=undo]");
+    assert.deepEqual(await blocks(), order);
+    await page.click("[data-d=discard]");
+
+    step("back and build");
+    await page.click("[data-d=back]");
+    await page.waitForSelector(".phead h1");
+    await page.click(".tabs button[data-v=formats]");
+    await page.locator(".fmt", { hasText: "Sheet" }).locator("[data-act=build]").click();
+    await page.waitForSelector(".task.ok", { timeout: 300000 });
+    await page.waitForSelector(".fmt .out", { timeout: 20000 });
+    assert.ok(fs.readdirSync(path.join(ws, "cedar-hollow", "out")).some(f => /^cedar-hollow-sheet-v2\.pdf$/.test(f)));
+    await page.waitForSelector("img.prev", { timeout: 20000 });
+    await shot("08-built");
+
+    step("new piece");
+    await page.click(".top [data-act=new-piece]");
+    await page.fill("#np-title", "Riverside partner newsletter");
+    await page.click('#np-type .opt[data-v="Newsletter"]');
+    await page.click('.opt[data-out="html-email"]');
+    await page.fill("#np-notes", "Three updates for partners: the new office, the summit date, and the referral portal.");
+    await shot("09-new-piece");
+    await page.click("#np-create");
+    await page.waitForSelector(".phead h1:has-text('Riverside partner newsletter')");
+    assert.ok(fs.existsSync(path.join(ws, "riverside-partner-newsletter", "source", "pasted-1.md")));
+    assert.match(await page.textContent(".next"), /hasn't drafted/);
+
+    step("collections");
+    await page.click("[data-act=filter][data-type=all]");
+    await page.click("[data-act=collection-new]");
+    await page.fill("#tp", "Q4 partners");
+    await page.click("#tp-ok");
+    await page.waitForSelector("[data-drop-collection=q4-partners]");
+    await page.click("[data-act=filter][data-type=all]");
+    await drag(page, ".card[data-slug=riverside-partner-newsletter]", "[data-drop-collection=q4-partners]");
+    await page.waitForFunction(() => /Q4 partners\s*1/.test(document.querySelector("[data-drop-collection=q4-partners]").textContent));
+    assert.deepEqual(W.readOrg(ws).collections[0].pieces, ["riverside-partner-newsletter"]);
+    await page.click(".card[data-slug=cedar-hollow]", { button: "right" });
+    await page.click(".ctx button:has-text('Pin')");
+    await page.waitForSelector(".card .pin");
+    await shot("10-organized");
+
+    step("open a file from elsewhere");
+    const away = tmp();
+    fs.copyFileSync(path.join(SAMPLE, "draft", "formats", "deck.md"), path.join(away, "deck.md"));
+    await page.evaluate(p => window.studio.call("app:open-path", p), path.join(away, "deck.md"));
+    await page.waitForFunction(() => document.querySelectorAll(".card").length === 5, null, { timeout: 10000 });
+
+    step("settings");
+    await page.click("[data-act=settings]");
+    await page.waitForSelector(".chk", { timeout: 20000 });
+    await shot("11-settings");
+    await page.keyboard.press("Escape");
+
+    step("dark theme");
+    // Playwright pins pages to a light color scheme, so the dark theme is asked for the same way the OS would.
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.click(".card[data-slug=cedar-hollow]");
+    await page.waitForSelector(".phead h1");
+    await page.waitForTimeout(400);
+    await shot("12-dark-piece");
+    await page.click(".phead [data-act=design]");
+    await page.frameLocator(".stage iframe").locator("[data-wire-root]").waitFor({ timeout: 60000 });
+    await page.waitForTimeout(400);
+    await shot("13-dark-design");
+    await page.click("[data-d=back]");
+
+    const real = errors.filter(e => !/net::ERR_FILE_NOT_FOUND|Failed to load resource/.test(e));
+    assert.deepEqual(real, [], "no errors in the window");
+    console.log("e2e: all steps passed");
+  } catch (e) {
+    await shot("zz-failure").catch(() => {});
+    console.error("e2e failed:", e.message, "\nwindow errors:", errors.join("\n"));
+    process.exitCode = 1;
+  } finally {
+    await app.close();
+  }
+})();
