@@ -570,6 +570,7 @@ const handlers = {
     const r = await kit.exportTo(need(), slug, names, dest, opts, onLine);
     if (r.ok && opts.marks) await pressCopies(slug, r, dest, onLine);
     if (r.ok && opts.handoff) await handoffPackage(slug, r, dest, onLine);
+    r.destLabel = friendlyPath(dest);
     if (r.ok) appendLog(slug, `Exported the ${names.join(", ")} to the folder "${path.basename(dest)}"`);
     return r;
   }),

@@ -425,7 +425,10 @@ function lcs(a, b, eq = (x, y) => x === y) {
 function wordDiff(a, b) {
   const A = String(a).split(/\s+/).filter(Boolean), B = String(b).split(/\s+/).filter(Boolean);
   const ops = lcs(A, B), same = ops.filter(o => o[0] === "=").length;
-  if (same < Math.max(A.length, B.length) * 0.4) return `<del>${esc(a)}</del> <ins>${esc(b)}</ins>`;
+  if (same < Math.max(A.length, B.length) * 0.4) {
+    const lab = /^(Headline|Subtitle): /.exec(a), keep = lab && b.startsWith(lab[0]) ? lab[0] : "";
+    return `${keep ? `<span class="dl">${esc(keep)}</span>` : ""}<del>${esc(a.slice(keep.length))}</del> <ins>${esc(b.slice(keep.length))}</ins>`;
+  }
   const out = [];
   for (let i = 0; i < ops.length;) {
     if (ops[i][0] === "=") { out.push(esc(ops[i][1])); i++; continue; }
@@ -989,7 +992,7 @@ function renderTasks() {
   $("#tasks").innerHTML = [...S.tasks.values()].map(t => {
     const done = t.state === "done";
     const exp = done && t.ok && t.result && t.result.dest;
-    const summary = done && t.ok ? (exp ? `Saved to ${t.result.dest}` : (t.lines.some(l => /^(wrote|OK)\b/.test(l)) ? "Built and checked" : "Done")) : "";
+    const summary = done && t.ok ? (exp ? `Saved to ${t.result.destLabel || t.result.dest}${(t.result.results || []).some(r => r.notes && r.notes.length) ? ` · ${t.result.results.flatMap(r => r.notes || []).join(" ")}` : ""}` : (t.lines.some(l => /^(wrote|OK)\b/.test(l)) ? "Built and checked" : "Done")) : "";
     return `<div class="task${done ? (t.ok ? " ok" : " bad") : ""}"><div class="row">${done ? icon(t.ok ? "check-circle" : "warning", "sm") : '<div class="spin"></div>'}<b>${esc(t.label)}</b><div class="spacer"></div>${exp ? `<button class="btn sm" data-task-reveal="${esc(t.result.dest)}">${icon("folder-open", "sm")}Show</button>` : ""}${done ? `<button class="btn ghost sm icon" data-task-close="${t.id}" title="Dismiss">${icon("x", "sm")}</button>` : ""}</div>
     ${t.error ? `<pre>${esc(t.error)}</pre>` : summary ? `<p class="small muted" style="margin-top:4px;overflow-wrap:anywhere">${esc(summary)}</p>` : !done && S.technical && t.lines.length ? `<pre>${esc(t.lines.slice(-6).join("\n"))}</pre>` : !done ? `<p class="small muted" style="margin-top:4px">${esc(t.lines.length ? "Working…" : "Starting…")}</p>` : ""}</div>`;
   }).join("");

@@ -702,3 +702,5 @@ mark.flagged.cur{outline:2px solid var(--h2);outline-offset:2px}
 .opt.on::before{content:"";width:10px;height:6px;border-left:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(-45deg) translate(1px,-1px);margin-right:1px}
 .tabs .tabt{display:block;order:99;margin-left:auto;align-self:center;font-size:12.5px;color:var(--muted);max-width:32%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wordsbar{top:22px}
+.stage.fitted{overflow-x:hidden}
+.diff .dl{color:var(--muted);margin-right:4px}

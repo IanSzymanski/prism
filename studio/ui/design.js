@@ -252,6 +252,7 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
     const w = Math.max(D.w, D.root ? D.root.scrollWidth : D.w);
     if (w > D.w && (z === "fit" || z === undefined)) D.zoom = Math.max(0.2, Math.min(D.zoom, avail / w));
     D.frame.style.height = h + "px"; D.frame.style.width = w + "px";
+    stage.classList.toggle("fitted", !!D.autoFit);
     D.wrap.style.transform = `scale(${D.zoom})`;
     D.wrap.style.width = w + "px";
     D.holder.style.width = w * D.zoom + "px"; D.holder.style.height = h * D.zoom + "px";
