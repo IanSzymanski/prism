@@ -11,11 +11,16 @@ DIST = os.environ.get("PRISM_DIST", os.path.join(ROOT, "dist"))
 JUNK = ["__pycache__", "node_modules", "mods", "cache", "env.sh", ".ready-sheet", ".ready-deck", ".ready-illustration", ".ready-web", ".setup.lock", ".kit-stamp", ".launch-error"]
 
 
+# The plugin ships UTF-8 with LF line endings (tools/check-plugin.js), so the stamps are written that way on Windows too.
+def write(p, s):
+    with open(p, "w", encoding="utf-8", newline="\n") as f: f.write(s)
+
+
 def sub(p, pat, rep):
-    s = open(p).read()
+    s = open(p, encoding="utf-8").read()
     s2, n = re.subn(pat, rep, s)
     assert n, (p, pat[:70])
-    open(p, "w").write(s2)
+    write(p, s2)
 
 
 # The tutorial must describe this release before anything is built (tools/check-tutorial.py says what is out of date).
@@ -24,9 +29,9 @@ if chk.returncode: sys.exit(chk.stdout + "Update skills/prism-draft/references/t
 
 for p in ["skills/prism-draft/SKILL.md", "skills/prism-produce/SKILL.md", "skills/prism-quick/SKILL.md", "skills/prism-onboard/SKILL.md"]:
     sub(f"{SRC}/{p}", r'version: "[^"]+"', f'version: "{VER}"')
-m = json.load(open(f"{SRC}/.claude-plugin/plugin.json")); m["version"] = VER
-json.dump(m, open(f"{SRC}/.claude-plugin/plugin.json", "w"), indent=2)
-open(f"{SRC}/skills/prism-produce/kit/VERSION", "w").write(VER + "\n")
+m = json.load(open(f"{SRC}/.claude-plugin/plugin.json", encoding="utf-8")); m["version"] = VER
+write(f"{SRC}/.claude-plugin/plugin.json", json.dumps(m, indent=2))
+write(f"{SRC}/skills/prism-produce/kit/VERSION", VER + "\n")
 
 z = f"{DIST}/prism-{VER}.zip"
 if os.path.exists(z): os.remove(z)

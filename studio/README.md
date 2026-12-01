@@ -57,7 +57,8 @@ npm install
 npm start                       # the app, from this checkout (it uses ../plugin/prism)
 npm test                        # the library: workspace, organization, search, imports, boards, Claude's stream, a real kit build
 xvfb-run -a npm run test:e2e    # the app itself, driven end to end (drop xvfb-run where there is a display)
-npm run dist:mac                # or dist:win: the installer, into studio/dist/
+npm run dist:mac                # or dist:win: the installer, into studio/dist/ (afterPack checks the plugin copy inside it)
+npm run check:plugin            # the plugin Studio ships: LF line endings, every brand's pinned files (../tools/check-plugin.js)
 npm run icons                   # redraw build/icon.png
 ```
 
