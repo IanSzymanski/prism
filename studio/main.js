@@ -197,18 +197,20 @@ async function pressCopies(slug, r, dest, onLine) {
     const out = pdf.replace(/\.pdf$/, "-press.pdf");
     const bleed = /^5x7/.test(x.name) && /^bleed:\s*(true|yes)\s*$/m.test(readF(path.join(pieceDir(slug), "formats", `${x.name}.md`)) || "") ? "0.125" : "0";
     const res = await new Promise(resolve => {
-      const c = require("child_process").spawn(py, [path.join(__dirname, "lib", "printmarks.py"), path.join(dest, pdf), path.join(dest, out), "--bleed", bleed], { windowsHide: true });
+      // In a packaged app the script is unpacked beside app.asar (asarUnpack), where Python can read it.
+      const script = path.join(__dirname, "lib", "printmarks.py").replace(/app\.asar([\\/])/, "app.asar.unpacked$1");
+      const c = require("child_process").spawn(py, [script, path.join(dest, pdf), path.join(dest, out), "--bleed", bleed], { windowsHide: true });
       let text = ""; c.stdout.on("data", d => text += d); c.stderr.on("data", d => text += d);
       c.on("close", code => resolve({ code, text })); c.on("error", e => resolve({ code: 1, text: e.message }));
     });
     onLine({ stream: "info", text: res.text.trim() });
-    if (res.code === 0) x.copied.push(out); else x.notes = [...(x.notes || []), res.text.trim().split("\n").pop()];
+    if (res.code === 0) x.copied.push(out); else x.notes = [...(x.notes || []), `No press PDF for the ${x.name}: ${res.text.trim().split("\n").pop()}`];
   }
 }
 
 // A hand-off package: a spec sheet (formats, trim, bleed, colours, type), the words as plain text, the full-size images
 // and the brand fonts, in one folder beside the finished files.
-async function handoffPackage(slug, r, dest, onLine) {
+async function handoffPackage(slug, r, dest, onLine, opts = {}) {
   const dir = pieceDir(slug), d = W.pieceDetail(ws, slug), pkg = path.join(dest, "Hand-off package");
   fs.mkdirSync(pkg, { recursive: true });
   const brand = await brandOf(slug).catch(() => null), bdir = brand ? path.join(ws, ".prism", "brand", brand) : null;
@@ -218,9 +220,9 @@ async function handoffPackage(slug, r, dest, onLine) {
   const formats = r.results.filter(x => x.ok && x.name !== "fonts").map(x => {
     const f = d.formats.find(y => y.name === x.name) || { label: x.name, kind: "" };
     const card = /^5x7/.test(x.name), sheet = f.kind === "sheet";
-    return { label: f.label, files: x.copied, trim: card ? "5 × 7 in" : /^brochure/.test(x.name) ? "11 × 8.5 in, trifold" : sheet ? "8.5 × 11 in (Letter)" : f.kind === "social" ? "1080 px wide" : f.kind === "deck" ? "13.33 × 7.5 in (16:9)" : "",
+    return { label: f.label, files: x.copied, trim: card ? "5 × 7 in" : /^brochure/.test(x.name) ? "11 × 8.5 in, trifold" : sheet ? "8.5 × 11 in (Letter)" : f.kind === "social" ? (opts.scale === 2 ? "2160 px wide (2×)" : "1080 px wide") : f.kind === "deck" ? "13.33 × 7.5 in (16:9)" : "",
       bleed: card && /^bleed:\s*(true|yes)/m.test(readF(path.join(dir, "formats", `${x.name}.md`)) || "") ? "0.125 in" : sheet ? "None" : "—",
-      pages: sheet ? (previewInfo(slug, x.name).pages || "") : "", colour: f.kind === "deck" ? "RGB, editable" : "RGB (sRGB)" };
+      pages: sheet ? pdfPages(path.join(dest, (x.copied || []).find(c => /\.pdf$/.test(c) && !/-(print|press)\.pdf$/.test(c)) || "")) : "", colour: f.kind === "deck" ? "RGB, editable" : "RGB (sRGB)" };
   });
   const A = W.approvals(dir), last = A[A.length - 1];
   const approval = d.needsSignoff ? `v${d.version} not approved yet (v${d.approvedVersion} was)` : last ? `approved v${last.version}` : "";
@@ -237,13 +239,15 @@ async function handoffPackage(slug, r, dest, onLine) {
   if (words) fs.writeFileSync(path.join(pkg, `Words v${d.version}.txt`), plainWords(words));
   const imgs = [path.join(dir, "images"), path.join(dir, "formats", "images")].filter(p => fs.existsSync(p));
   for (const p of imgs) for (const f of fs.readdirSync(p)) if (/\.(jpe?g|png|tiff?|webp|svg|psd)$/i.test(f)) { fs.mkdirSync(path.join(pkg, "Images"), { recursive: true }); fs.copyFileSync(path.join(p, f), path.join(pkg, "Images", f)); }
-  if (brand) { const z = await kit.runKit(ws, ["fonts", path.join(pkg, "Brand fonts.zip"), brand], { cwd: dir, onLine }); if (z.code !== 0) onLine({ stream: "info", text: "The brand fonts couldn't be packed." }); }
+  if (brand) { const z = await kit.runKit(ws, ["fonts", path.join(pkg, "Brand fonts.zip"), brand], { cwd: dir, onLine }); if (z.code !== 0) (r.results.find(x => x.ok) || r.results[0] || {}).notes = [...((r.results.find(x => x.ok) || {}).notes || []), "The brand fonts couldn't be packed into the hand-off package."]; }
   r.results.push({ name: "handoff", ok: true, copied: ["Hand-off package"] });
 }
+// Pages in a PDF, counted from its page objects (good enough for the PDFs the kit writes).
+function pdfPages(file) { try { return String((fs.readFileSync(file, "latin1").match(/\/Type\s*\/Page(?![s\w])/g) || []).length || ""); } catch { return ""; } }
 // The words as plain text for a layout tool: headline, subtitle, then each paragraph, without Markdown or comments.
 function plainWords(md) {
   const { data, body } = W.frontMatter(md);
-  const clean = t => String(t || "").replace(/<!--[\s\S]*?-->/g, "").replace(/^:::.*$/gm, "").replace(/\{[^}]*\}/g, "").replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "").replace(/^#{1,6}\s+/gm, "").replace(/^>\s?/gm, "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  const clean = t => String(t || "").replace(/<!--[\s\S]*?-->/g, "").replace(/^:::.*$/gm, "").replace(/\{[^}]*\}/g, "").replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\[([^\]]*)\]\(([^)\s]*)[^)]*\)/g, (m, txt, url) => url && url !== txt ? `${txt} (${url})` : txt).replace(/(^|[^\w*`])(\*\*|__|\*|_|`)(?=\S)([\s\S]*?\S)\2(?![\w*`])/gm, "$1$3").replace(/^#{1,6}\s+/gm, "").replace(/^>\s?/gm, "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
   return [clean(data.title), clean(data.subtitle), clean(body)].filter(Boolean).join("\n\n") + "\n";
 }
 
@@ -398,10 +402,10 @@ const handlers = {
   "ws:forget": (_e, dir) => { settings.forget(dir); return settings.get(); },
   "pieces:list": () => W.listPieces(need()),
   "piece:get": (_e, slug) => {
-    W.ensureBaseline(pieceDir(slug));
+    try { W.ensureBaseline(pieceDir(slug)); } catch { /* read-only folder: no record */ }
     const d = W.pieceDetail(need(), slug);
     d.pending = readPending(slug);
-    d.history = H.list(d.dir).slice(0, 30);
+    { const all = H.list(d.dir), recent = all.slice(0, 30); d.history = [...recent, ...all.slice(30).filter(h => h.kind === "named")]; }
     d.comments = Cm.list(d.dir);
     const missing = d.formats.filter(f => f.board === "fresh" && !f.thumb);
     if (missing.length) Promise.all(missing.map(f => boardThumb(slug, f.name).catch(() => {}))).then(() => send("ws:changed", { slugs: [slug] }));
@@ -569,7 +573,8 @@ const handlers = {
     exportDests.add(dest);
     const r = await kit.exportTo(need(), slug, names, dest, opts, onLine);
     if (r.ok && opts.marks) await pressCopies(slug, r, dest, onLine);
-    if (r.ok && opts.handoff) await handoffPackage(slug, r, dest, onLine);
+    if (r.ok && opts.handoff) await handoffPackage(slug, r, dest, onLine, opts);
+    r.notes = r.results.flatMap(x => x.notes || []);
     r.destLabel = friendlyPath(dest);
     if (r.ok) appendLog(slug, `Exported the ${names.join(", ")} to the folder "${path.basename(dest)}"`);
     return r;
@@ -610,14 +615,16 @@ const handlers = {
   },
   // Sign off the current words. The first approval of a draft goes through Prism (it clears the reviewer's checks); this
   // approves a later version of words that were approved before.
-  "words:approve": (_e, slug) => {
+  "words:approve": (_e, slug, expected) => {
     const dir = pieceDir(slug), t = readF(path.join(dir, "content.md")) || "";
     const fm = W.frontMatter(t).data;
     if (!isApproved(fm)) throw new Error("Approve the first draft through Prism: it clears the reviewer's checks first.");
     if (/<!--\s*CHECK:/.test(t)) throw new Error("Resolve the open checks before approving.");
-    W.ensureBaseline(dir);
     const v = W.versionOf(fm);
-    W.addApproval(dir, { version: v, by: "You" });
+    // Only the version the person was looking at: if the words moved on since, they see the new ones first.
+    if (expected != null && +expected !== v) throw new Error(`The words changed again (now v${v}). Look them over, then approve v${v}.`);
+    W.ensureBaseline(dir);
+    W.addApproval(dir, { version: v, hash: W.wordsHash(t), by: "You" });
     appendLog(slug, `Approved the words, v${v}`);
     return { version: v };
   },
@@ -639,17 +646,20 @@ const handlers = {
   "claude:status": () => detect(settings.get()),
   "claude:send": (_e, slug, text) => {
     const dir = slug ? pieceDir(slug) : need();
-    if (slug) W.ensureBaseline(dir);
+    if (slug) { try { W.ensureBaseline(dir); } catch { /* read-only folder: no record */ } }
     const before = slug ? contentFm(dir) : null;
+    const beforeHash = slug ? W.wordsHash(readF(path.join(dir, "content.md")) || "") : null;
     const snap = slug ? H.snapshot(dir, `Before: ${String(text).split("\n")[0].slice(0, 70)}`, "claude") : null;
     return claude.send({ ws, dir, text, onEvent: async ev => {
       if (ev.kind === "closed" && slug && snap) {
         const ch = H.changes(dir, snap);
         // Sign-off: a draft Prism approved in this turn is signed off at its version; approved words it changed without
         // recording a new version get one now, so the change shows as not approved yet.
-        const after = contentFm(dir), words = ch && ch.changed.find(c => c.file === "content.md" && !c.added && !c.removed);
-        if (!isApproved(before) && isApproved(after)) { W.addApproval(dir, { version: W.versionOf(after), by: "You", via: "Prism" }); appendLog(slug, `Approved the words, v${W.versionOf(after)}`); }
-        else if (words && isApproved(before) && isApproved(after) && W.versionOf(after) === W.versionOf(before)) {
+        const afterText = readF(path.join(dir, "content.md")) || "", after = W.frontMatter(afterText).data;
+        const words = ch && ch.changed.find(c => c.file === "content.md" && !c.added && !c.removed);
+        const wordsChanged = W.wordsHash(afterText) !== beforeHash;
+        if (!isApproved(before) && isApproved(after)) { W.addApproval(dir, { version: W.versionOf(after), hash: W.wordsHash(afterText), by: "You", via: "Prism" }); appendLog(slug, `Approved the words, v${W.versionOf(after)}`); }
+        else if (words && wordsChanged && isApproved(before) && isApproved(after) && W.versionOf(after) === W.versionOf(before)) {
           const note = words.title ? `headline "${words.title.was}" to "${words.title.now}"` : `${words.paragraphs || 1} paragraph${words.paragraphs === 1 ? "" : "s"} changed`;
           const v = reviseApproved(dir, note, "chat");
           if (v) appendLog(slug, `The assistant changed the approved words (now v${v}, not approved yet): ${note}`);

@@ -27,9 +27,10 @@ function snapshot(dir, label, kind = "edit") {
   return id;
 }
 
+// Automatic versions beyond the newest MAX go; versions someone named are kept.
 function prune(dir) {
-  const ids = ids_(dir);
-  for (const id of ids.slice(MAX)) fs.rmSync(path.join(histDir(dir), id), { recursive: true, force: true });
+  const auto = ids_(dir).filter(id => { const m = meta(dir, id); return !m || m.kind !== "named"; });
+  for (const id of auto.slice(MAX)) fs.rmSync(path.join(histDir(dir), id), { recursive: true, force: true });
 }
 const ids_ = dir => { try { return fs.readdirSync(histDir(dir)).filter(d => /^\d+$/.test(d)).sort().reverse(); } catch { return []; } };
 

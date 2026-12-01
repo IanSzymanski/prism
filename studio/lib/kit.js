@@ -52,10 +52,22 @@ const OUT = {
 // Exported copies get tidy names: a word Prism repeats so two outputs never share a tag (maple-ridge-brochure +
 // brochure) is said once (maple-ridge-brochure.pdf). The files in out/ keep the kit's own names.
 const cleanName = n => String(n).replace(/(^|-)([a-z0-9]+)(?:-\2)+(?=-|\.|$)/gi, "$1$2");
-function copyClean(from, to) {
+function copyClean(from, to, renames = new Map(), top = true) {
   if (fs.statSync(from).isDirectory()) {
     fs.mkdirSync(to, { recursive: true });
-    for (const e of fs.readdirSync(from)) if (!e.startsWith(".")) copyClean(path.join(from, e), path.join(to, cleanName(e)));
+    for (const e of fs.readdirSync(from)) if (!e.startsWith(".")) { const n = cleanName(e); if (n !== e) renames.set(e, n); copyClean(path.join(from, e), path.join(to, n), renames, false); }
+    // Pages and captions in a folder name its other files (an email's images, a post's pictures): they follow the
+    // tidy names too, so nothing in the copy points at a file that isn't there.
+    if (top && renames.size) {
+      const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(x => x.isDirectory() ? walk(path.join(d, x.name)) : [path.join(d, x.name)]);
+      const pairs = [...renames].sort((a, b) => b[0].length - a[0].length);
+      for (const f of walk(to).filter(f => /\.(html?|md|txt|json|css|xml)$/i.test(f))) {
+        const t = fs.readFileSync(f, "utf8");
+        let u = t;
+        for (const [a, b] of pairs) u = u.split(a).join(b);
+        if (u !== t) fs.writeFileSync(f, u);
+      }
+    }
   } else fs.copyFileSync(from, to);
 }
 
@@ -246,4 +258,4 @@ function parseReport(text) {
   return items;
 }
 
-module.exports = { cleanName, Kit, run, pluginDir, kitSource, pluginVersion, parseReport };
+module.exports = { cleanName, copyClean, Kit, run, pluginDir, kitSource, pluginVersion, parseReport };

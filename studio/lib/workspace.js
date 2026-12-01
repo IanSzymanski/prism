@@ -194,6 +194,18 @@ function addApproval(dir, rec) {
   return list;
 }
 const versionOf = fm => +String((fm && fm.version) || "0").replace(/^v/i, "") || 0;
+// A fingerprint of the words themselves: the body and the front matter, less the lines Prism and Studio change for
+// bookkeeping (version, status, the changes list). Two versions with the same words have the same fingerprint, so a
+// restore or an undo that brings back signed-off words reads as approved, and a reused version number with other
+// words does not.
+function wordsHash(content) {
+  const src = String(content || "").replace(/\r\n/g, "\n");
+  const m = /^\uFEFF?---\n([\s\S]*?)\n---[ \t]*\n?/.exec(src);
+  let fm = m ? m[1] : "";
+  fm = fm.replace(/^(changes|exports):[ \t]*\n(?:[ \t]+-.*(?:\n|$))*/gm, "").split("\n").filter(l => !/^(version|status|changes|exports):/.test(l)).join("\n");
+  const body = (m ? src.slice(m[0].length) : src).replace(/[ \t]+$/gm, "").trim();
+  return crypto.createHash("sha256").update(fm.trim() + "\n---\n" + body).digest("hex").slice(0, 16);
+}
 // Words approved before Studio kept sign-offs count as signed off at the version they had when Studio first saw them.
 function ensureBaseline(dir) {
   if (fs.existsSync(approvalsFile(dir))) return false;
@@ -201,7 +213,7 @@ function ensureBaseline(dir) {
   if (!c) return false;
   const { data } = frontMatter(c);
   if (String(data.status).toLowerCase() !== "approved") return false;
-  addApproval(dir, { version: versionOf(data), by: "You", via: "Prism", at: new Date(mtime(f) || Date.now()).toISOString(), baseline: true });
+  addApproval(dir, { version: versionOf(data), hash: wordsHash(c), by: "You", via: "Prism", at: new Date(mtime(f) || Date.now()).toISOString(), baseline: true });
   return true;
 }
 // The lines of content.md's changes: list, as { v, how, text }.
@@ -220,8 +232,12 @@ function signoff(dir, content, fm) {
   if (!approved) return { approvedVersion: null, needsSignoff: false, sinceApproval: [], lastApproval: null };
   const list = approvals(dir), last = list[list.length - 1] || null, version = versionOf(fm);
   const approvedVersion = last ? last.version : version;
-  const needsSignoff = version > approvedVersion;
-  return { approvedVersion, needsSignoff, lastApproval: last, sinceApproval: needsSignoff ? changeLines(content).filter(c => c.v > approvedVersion) : [] };
+  // With a fingerprint, the words decide: anything other than the signed-off words needs approval. Older records
+  // without one fall back to the version number.
+  const needsSignoff = last && last.hash ? wordsHash(content) !== last.hash : version > approvedVersion;
+  let since = needsSignoff ? changeLines(content).filter(c => c.v > approvedVersion) : [];
+  if (needsSignoff && !since.length) since = [{ v: version, how: "", who: null, text: "the words differ from the approved version" }];
+  return { approvedVersion, needsSignoff, lastApproval: last, sinceApproval: since };
 }
 
 function summary(ws, slug, org) {
@@ -252,7 +268,7 @@ function summary(ws, slug, org) {
   const firstHeading = (/^#{1,2}\s+(.+)$/m.exec(body) || [])[1];
   // The piece's own name stays put when its headline changes: a name given in Studio, else the working title it started
   // with, else the headline.
-  const title = (brief && brief.name) || (brief && brief.title) || plain(fm.title) || plain(formats.length ? frontMatter(read(path.join(dir, formats[0].file), "")).data.title : "") || plain(firstHeading) || slug;
+  const title = (brief && brief.name) || (brief && !brief.titleAuto && brief.title) || plain(fm.title) || (brief && brief.title) || plain(formats.length ? frontMatter(read(path.join(dir, formats[0].file), "")).data.title : "") || plain(firstHeading) || slug;
   const updated = Math.max(mtime(dir), mtime(path.join(dir, "content.md")), mtime(path.join(dir, "log.md")), mtime(path.join(dir, "out")), ...formats.map(f => f.mtime));
   return {
     slug, title, headline: plain(fm.title) || null, subtitle: plain(fm.subtitle) || null, brand: fm.brand || (brief && brief.brand) || null,
@@ -354,6 +370,7 @@ function copyInto(destDir, files) {
 // and Studio's brief, which becomes the first message to Claude.
 function createPiece(ws, opts = {}) {
   const title = String(opts.title || "").trim() || "Untitled piece";
+  const titleAuto = !String(opts.title || "").trim() || !!opts.titleAuto;
   const slug = uniqueSlug(ws, opts.slug || title);
   const dir = path.join(ws, slug);
   for (const d of ["source", "formats", "out", ".prism"]) fs.mkdirSync(path.join(dir, d), { recursive: true });
@@ -365,7 +382,7 @@ function createPiece(ws, opts = {}) {
     sources.push(`pasted-${n}.md`);
   }
   const brief = {
-    title, slug, created: new Date().toISOString(), mode: opts.mode === "quick" ? "quick" : "full",
+    title, titleAuto: titleAuto || undefined, slug, created: new Date().toISOString(), mode: opts.mode === "quick" ? "quick" : "full",
     pieceType: opts.pieceType || null, outputs: Array.isArray(opts.outputs) ? opts.outputs : [], audience: opts.audience || null,
     brand: opts.brand || null, figures: opts.figures || null, notes: opts.request || null, sources,
   };
@@ -471,7 +488,7 @@ function search(ws, query, limit = 60) {
     if ([p.title, p.slug, p.subtitle, p.brand].some(v => v && v.toLowerCase().includes(q))) res.pieces.push({ slug: p.slug, title: p.title, stage: p.stageLabel });
     const dir = path.join(ws, p.slug);
     for (const f of walk(dir)) {
-      if (f.dir || f.rel.startsWith(".prism/")) continue;
+      if (f.dir || f.rel.startsWith(".prism/") || f.rel.startsWith("Exports/")) continue;
       if (loose(path.basename(f.rel)).includes(qn) && res.files.length < limit) res.files.push({ slug: p.slug, title: p.title, rel: f.rel });
       if (TEXT_EXT.has(path.extname(f.rel)) && f.size < 400000 && res.text.length < limit) {
         const text = read(path.join(dir, f.rel), "");
@@ -546,5 +563,5 @@ module.exports = {
   frontMatter, formatKind, formatLabel, kebab, isPiece, isWorkspace, readOrg, updateOrg, listPieces, summary, pieceDetail,
   resolvePiece, inside, createPiece, briefPrompt, addFiles, locate, importPath, search, findPrismFolders, createWorkspace,
   uniqueSlug, boardStatus, duplicatePiece, formatDescribe, renamePiece, STAGES, STAGE_LABEL,
-  approvals, addApproval, ensureBaseline, changeLines, versionOf,
+  approvals, addApproval, ensureBaseline, changeLines, versionOf, wordsHash,
 };

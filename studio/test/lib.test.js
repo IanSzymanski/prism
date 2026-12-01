@@ -351,3 +351,56 @@ test("a build and a preview of the same format at once both finish (they take tu
   assert.deepEqual(order, ["build", "preview"], "the second waits for the first");
   assert.equal(kit.queues.size, 0, "nothing left queued");
 });
+
+test("sign-off follows the words: a reused version number with other words needs approval, restored words don't", () => {
+  const s = sampleWorkspace();
+  const dir = path.join(s.ws, s.approved), f = path.join(dir, "content.md");
+  const v2 = fs.readFileSync(f, "utf8");
+  W.ensureBaseline(dir);
+  const by = () => W.listPieces(s.ws).pieces.find(x => x.slug === s.approved);
+  assert.equal(by().needsSignoff, false);
+  // The same words with only bookkeeping changed: still approved.
+  fs.writeFileSync(f, v2.replace(/^version: .*$/m, "version: 3"));
+  assert.equal(by().needsSignoff, false, "a version bump alone isn't a change to the words");
+  // Different words at the approved version number: needs approval.
+  fs.writeFileSync(f, v2.replace("Cedar Hollow Family Services is", "Cedar Hollow Family Services, a county partner, is"));
+  assert.equal(by().needsSignoff, true, "other words under the same version number need approval");
+  assert.ok(by().sinceApproval.length >= 1);
+  // Back to the approved words (a restore): approved again.
+  fs.writeFileSync(f, v2);
+  assert.equal(by().needsSignoff, false);
+});
+
+test("comments: an unreadable file is set aside, not written over", () => {
+  const Cm = require("../lib/comments");
+  const dir = tmp();
+  Cm.add(dir, { target: { kind: "words", anchor: "First paragraph" }, text: "One", author: "A" });
+  assert.equal(Cm.list(dir).length, 1);
+  fs.writeFileSync(path.join(dir, ".prism", "studio-comments.json"), "{ not json");
+  assert.deepEqual(Cm.list(dir), [], "reading a broken file shows nothing");
+  Cm.add(dir, { target: { kind: "words", anchor: "Second" }, text: "Two", author: "B" });
+  const kept = fs.readdirSync(path.join(dir, ".prism")).filter(n => /unreadable/.test(n));
+  assert.equal(kept.length, 1, "the broken file is kept beside the new one");
+  assert.equal(Cm.list(dir).length, 1);
+  assert.throws(() => Cm.add(dir, { target: { kind: "words", anchor: "" }, text: "x" }), /pinned/);
+});
+
+test("exported folders keep their references after names are tidied", () => {
+  const src = path.join(tmp(), "maple-ridge-social"), dst = path.join(tmp(), "out");
+  write(path.join(src, "maple-ridge-social-social-quote.png"), "png");
+  write(path.join(src, "maple-ridge-social-captions.md"), "![](maple-ridge-social-social-quote.png)\n");
+  K.copyClean(src, dst);
+  assert.ok(fs.existsSync(path.join(dst, "maple-ridge-social-quote.png")));
+  assert.equal(fs.readFileSync(path.join(dst, "maple-ridge-social-captions.md"), "utf8"), "![](maple-ridge-social-quote.png)\n");
+});
+
+test("named versions outlive the automatic ones", () => {
+  const H = require("../lib/history");
+  const s = sampleWorkspace();
+  const dir = path.join(s.ws, s.approved);
+  const named = H.snapshot(dir, "Sent to Dana", "named");
+  for (let i = 0; i < 65; i++) H.snapshot(dir, `Before edit ${i}`, "design");
+  const ids = H.list(dir).map(h => h.id);
+  assert.ok(ids.includes(named), "the named version is still kept");
+  assert.equal(H.list(dir).filter(h => h.kind !== "named").length, 60);
+});

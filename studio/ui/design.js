@@ -5,7 +5,7 @@
 // wording into the approved words and every format that carries it, and the preview rebuilds. Undo steps back through
 // each save, and Checks flags layout problems the way a preflight does.
 import { pfile } from "./util.js";
-import { openPdf, paginate, renderPages, locate, rectOf } from "./pdfview.js";
+import { openPdf, closePdf, paginate, renderPages, locate, rectOf } from "./pdfview.js";
 
 const EDIT_CSS = `
 [data-wire-root]{margin:0 auto}
@@ -278,7 +278,7 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
     D.doc.querySelectorAll("[data-studio-sel],[data-studio-sec],[data-studio-imgsel]").forEach(e => { e.removeAttribute("data-studio-sel"); e.removeAttribute("data-studio-sec"); e.removeAttribute("data-studio-imgsel"); });
     D.sel = el || null; D.imgSel = null;
     if (el) { el.setAttribute("data-studio-sel", ""); if (isHeading(el)) sectionOf(el).slice(1).forEach(b => b.setAttribute("data-studio-sec", "")); }
-    panels();
+    D.forceDesign = true; panels(); D.forceDesign = false;
     pointAt(el);
   }
   function stopEditing() {
@@ -513,7 +513,12 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
     if (!D.pdf || D.pdf.url !== url) {
       if (D.pdfLoading === url) return D.pdfWait;
       D.pdfLoading = url;
-      D.pdfWait = openPdf(url).then(pdf => { if (D.pdfLoading === url) { D.pdf = pdf; D.pdfLoading = null; } return pdf; }).catch(() => { D.pdfLoading = null; return null; });
+      D.pdfWait = openPdf(url).then(pdf => {
+        if (D.pdfLoading !== url) { closePdf(pdf); return D.pdf; }
+        const old = D.pdf; D.pdf = pdf; D.pdfLoading = null; D.pdfFrames = null;
+        if (old && old !== pdf) closePdf(old);
+        return pdf;
+      }).catch(() => { D.pdfLoading = null; return null; });
       await D.pdfWait;
     }
     applyBreaks();
@@ -613,7 +618,9 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
   function blockFor(c) {
     if (!c || !D.root) return null;
     const blocks = blocksOf();
-    return blocks.find(b => sameText(anchorText(b), c.target.anchor)) || blocks.find(b => b.getAttribute("data-block") === c.target.block) || null;
+    const own = blocks.find(b => b.getAttribute("data-block") === c.target.block);
+    if (own && sameText(anchorText(own), c.target.anchor)) return own;
+    return blocks.find(b => anchorText(b) === String(c.target.anchor || "").slice(0, 120)) || blocks.find(b => sameText(anchorText(b), c.target.anchor)) || own || null;
   }
   const openFor = b => mine().filter(c => !c.resolved && blockFor(c) === b);
   function pins() {
@@ -624,7 +631,7 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
     const btn = $("#d-comments");
     if (btn) { btn.querySelector(".n").textContent = open.length ? String(open.length) : ""; btn.classList.toggle("on", open.length > 0); }
   }
-  D.onComments = list => { D.comments = list; pins(); layers(); design(); };
+  D.onComments = list => { D.comments = list; pins(); layers(); const d = $("#d-insp .ccomp textarea"); if (d) d.value = ""; design(); };
   function commentBox(b) {
     const list = mine().filter(c => blockFor(c) === b && (!c.resolved || D.showResolved));
     const target = JSON.stringify({ kind: "layout", format: D.name, block: b.getAttribute("data-block"), anchor: anchorText(b), label: kindOf(b).name });
@@ -642,7 +649,7 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
     const tag = b ? ((b.querySelector(":scope > [data-wire-tag]") || {}).textContent || "").toLowerCase() : "";
     const meta = Object.keys(D.focus || {}).includes(img) || (D.page && (D.page.image === img || D.page.mastImage === img));
     const cropped = /hero|gallery|cover|media/.test(tag) || meta || !b;
-    const f = (D.focus && D.focus[img]) || "50% 50%";
+    const f = D.focus && /^\d{1,3}% \d{1,3}%$/.test(D.focus[img] || "") ? D.focus[img] : "50% 50%";
     const [fx, fy] = f.split(" ");
     const others = (D.images || []).filter(x => `images/${x.name}` !== img);
     return `<section><div class="ph2"><b>${icon("image", "sm")}Picture</b><span>${esc(img.split("/").pop())}</span></div>
@@ -713,6 +720,9 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
   async function design() {
     const el = $("#d-insp");
     if (!el || !D.root) return;
+    const draft = el.querySelector(".ccomp textarea");
+    if (draft && draft.value.trim() && !D.forceDesign) { D.designLater = true; return; }
+    D.designLater = false;
     const f = fmtOf(D.name);
     const pending = (D.pending || []).filter(p => p.format === D.name);
     const found = checks();
@@ -769,7 +779,7 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
 
   // ---- toolbar and panel actions ------------------------------------------------------------------------------------------
   const onResize = () => { if (D.frame) fit(D.autoFit ? "fit" : D.zoom); };
-  const cleanup = () => { document.removeEventListener("keydown", keys); document.removeEventListener("keyup", keyup); window.removeEventListener("resize", onResize); };
+  const cleanup = () => { if (D.pdf) { closePdf(D.pdf); D.pdf = null; } document.removeEventListener("keydown", keys); document.removeEventListener("keyup", keyup); window.removeEventListener("resize", onResize); };
   view.addEventListener("click", async e => {
     const b = e.target.closest("[data-d]");
     if (!b) return;
@@ -789,12 +799,14 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
       else if (a === "edit") edit(D.sel.querySelector(TEXT_SEL) || D.sel);
       else if (a === "goto") { const el = findEl("block", b.dataset.v); if (el) { select(el); el.scrollIntoView({ block: "center", behavior: "smooth" }); el.setAttribute("data-studio-flag", ""); setTimeout(() => el.removeAttribute("data-studio-flag"), 1600); } }
       else if (a === "variant") { const id = (D.sel.closest("[data-block]") || D.sel).getAttribute("data-block"); await formatChange(b.dataset.k === "heading" ? call("board:heading", slug, D.name, id, b.dataset.v) : call("board:variant", slug, D.name, id, b.dataset.k, b.dataset.v), "Style changed"); }
-      else if (a === "pick-image") { const r = await formatChange(call("board:image", slug, D.name, b.dataset.old, b.dataset.v), "Picture changed"); if (r) D.images = null; }
+      else if (a === "pick-image") { const r = await formatChange(call("board:image", slug, D.name, b.dataset.old, b.dataset.v), "Picture changed"); if (r) { D.images = null; D.imgSel = `images/${b.dataset.v}`; design(); } }
       else if (a === "focus") {
         const r = b.getBoundingClientRect(), x = Math.round(Math.max(0, Math.min(100, (e.clientX - r.left) / r.width * 100))), y = Math.round(Math.max(0, Math.min(100, (e.clientY - r.top) / r.height * 100)));
-        await formatChange(call("board:focus", slug, D.name, b.dataset.v, `${x}% ${y}%`), "Focal point set");
+        const img = b.dataset.v;
+        await formatChange(call("board:focus", slug, D.name, img, `${x}% ${y}%`), "Focal point set");
+        D.imgSel = img; design();
       }
-      else if (a === "focus-reset") await formatChange(call("board:focus", slug, D.name, b.dataset.v, ""), "Focal point cleared");
+      else if (a === "focus-reset") { const img = b.dataset.v; await formatChange(call("board:focus", slug, D.name, img, ""), "Focal point cleared"); D.imgSel = img; design(); }
       else if (a === "comments") { select(null); setTimeout(() => { const c = $("#d-com-list"); if (c) c.scrollIntoView({ block: "start", behavior: "smooth" }); }, 30); }
       else if (a === "goto-comment") { const el = blockFor((D.comments || []).find(c => c.id === b.dataset.v)); if (el) { select(el); el.scrollIntoView({ block: "center", behavior: "smooth" }); } }
       else if (a === "show-resolved") { D.showResolved = !D.showResolved; design(); }

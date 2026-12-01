@@ -231,7 +231,7 @@ async function loadPiece(slug, keep) {
     S.view = "library"; S.slug = null; renderContent(); return;
   }
   const content = $("#content");
-  if (S.design || !content || $(".pedit-box")) return;
+  if (S.design || !content || typing()) return;
   const scroll = content.scrollTop;
   renderContent(); renderClaude();
   if (keep) content.scrollTop = scroll;
@@ -317,7 +317,7 @@ function wordsTab(p) {
     : approved ? `${icon("seal-check")}<span><b>${esc(signedBy(p))}.</b> A later change makes a new version for you to approve.</span>`
     : `${icon(checks ? "warning-circle" : "check-circle")}<span>${checks ? `<b>${plural(checks, "check")} open.</b> Keep, cut or fix each flagged sentence, then approve.` : "<b>No checks open.</b> Approve the words to start laying them out."}</span><div class="spacer"></div><button class="btn primary" data-act="approve" ${checks ? "disabled" : ""}>${icon("seal-check")}Approve the words</button>`;
   return `${box}
-    <div class="row wordsbar"><span class="small muted">Hover a paragraph to edit it or leave a comment.</span><div class="spacer"></div>${checks ? `<div class="checknav"><span class="small"><b id="ck-at">1</b> of ${checks} checks</span><button class="btn sm icon" data-act="check-prev" title="Previous check (Shift+F8)">${icon("caret-up", "sm")}</button><button class="btn sm icon" data-act="check-next" title="Next check (F8)">${icon("caret-down", "sm")}</button></div>` : ""}<button class="btn sm" data-act="say" data-v="Share the words for review in a Claude Doc so others can comment." title="Prism makes a shared doc people can comment on">${icon("chat-text", "sm")}Share for review…</button><button class="btn sm" data-act="open-file" data-rel="content.md">${icon("arrow-square-out", "sm")}Open in editor</button></div>
+    <div class="row wordsbar"><span class="small muted">Hover a paragraph to edit it or leave a comment.</span><div class="spacer"></div>${(p.comments || []).some(c => c.target.kind === "words" && c.resolved) ? `<button class="btn sm ghost" data-act="toggle-resolved">${S.showResolved ? "Hide" : "Show"} resolved</button>` : ""}${checks ? `<div class="checknav"><span class="small"><b id="ck-at">1</b> of ${checks} checks</span><button class="btn sm icon" data-act="check-prev" title="Previous check (Shift+F8)">${icon("caret-up", "sm")}</button><button class="btn sm icon" data-act="check-next" title="Next check (F8)">${icon("caret-down", "sm")}</button></div>` : ""}<button class="btn sm" data-act="say" data-v="Share the words for review in a Claude Doc so others can comment." title="Prism makes a shared doc people can comment on">${icon("chat-text", "sm")}Share for review…</button><button class="btn sm" data-act="open-file" data-rel="content.md">${icon("arrow-square-out", "sm")}Open in editor</button></div>
     <article class="doc words">${html}</article>
     <div class="approvebar${p.needsSignoff ? " warn" : ""}">${bar}</div>`;
 }
@@ -485,10 +485,19 @@ const openComments = p => (p.comments || []).filter(c => !c.resolved);
 function decorateWords() {
   const p = S.piece;
   if (!p || S.tab !== "words") return;
-  $$(".doc.words .para").forEach(el => {
-    const c = el.cloneNode(true); c.querySelectorAll("button").forEach(b => b.remove());
-    const anchor = anchorOf(c.textContent);
-    const list = commentsOn(p, "words", t => sameAnchor(t.anchor, anchor)).filter(x => !x.resolved || S.showResolved);
+  // A paragraph's anchor is its own words: not the buttons, the reviewer's check numbers or their notes.
+  const paras = $$(".doc.words .para").map(el => { const c = el.cloneNode(true); c.querySelectorAll("button,.ptools,sup.fn,.flag").forEach(b => b.remove()); return { el, anchor: anchorOf(c.textContent) }; });
+  const all = commentsOn(p, "words", () => true).filter(x => !x.resolved || S.showResolved);
+  // Each thread goes to one paragraph: the one with exactly its words, else the first that starts the same way.
+  const at = new Map();
+  for (const c of all) {
+    const i = paras.findIndex(x => x.anchor && x.anchor === anchorOf(c.target.anchor));
+    const j = i >= 0 ? i : paras.findIndex(x => sameAnchor(c.target.anchor, x.anchor));
+    if (j >= 0) at.set(c, j);
+  }
+  paras.forEach(({ el, anchor }, i) => {
+    if (!anchor) { const b = el.querySelector(".pcom"); if (b) b.remove(); return; }
+    const list = all.filter(c => at.get(c) === i);
     const slot = document.createElement("div");
     slot.className = "cslot";
     slot.dataset.ctarget = JSON.stringify({ kind: "words", anchor });
@@ -496,13 +505,28 @@ function decorateWords() {
     el.after(slot);
     if (list.some(x => !x.resolved)) el.classList.add("has-com");
   });
+  const lost = all.filter(c => !at.has(c));
+  const doc = $(".doc.words");
+  if (lost.length && doc) doc.insertAdjacentHTML("beforebegin", `<div class="lostcom"><b>${icon("chat-circle", "sm")}On words that have changed since</b>${threadsHtml(lost)}</div>`);
 }
+// Ctrl/Cmd+Enter posts and Esc closes the composer that has the focus, not another one on the page.
+function composerKeys(comp) {
+  if (!comp || !comp.classList.contains("ccomp")) return;
+  const ta = $("textarea", comp);
+  ta.focus();
+  ta.addEventListener("keydown", e => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $("[data-cm=post]", comp).click(); }
+    if (e.key === "Escape") { e.stopPropagation(); comp.remove(); }
+  });
+}
+// Something typed and not saved yet: a paragraph being edited, or a comment or reply being written.
+const typing = () => !!$(".pedit-box") || $$(".ccomp textarea").some(t => t.value.trim());
 async function afterComment() {
   if (!S.slug) return;
   const list = await call("comments:list", S.slug);
   if (S.piece) S.piece.comments = list;
   if (S.design && S.design.onComments) S.design.onComments(list);
-  else if (S.view === "piece") { const c = $("#content"), y = c ? c.scrollTop : 0; renderContent(); if (c) c.scrollTop = y; }
+  else if (S.view === "piece" && !typing()) { const c = $("#content"), y = c ? c.scrollTop : 0; renderContent(); if (c) c.scrollTop = y; }
 }
 async function commentAction(b) {
   const th = b.closest("[data-cid]"), id = th && th.dataset.cid, comp = b.closest(".ccomp");
@@ -512,14 +536,13 @@ async function commentAction(b) {
       if (!host) return;
       $$(".ccomp", host).forEach(x => x.remove());
       host.insertAdjacentHTML("beforeend", composerHtml("Add a comment for the team…"));
-      const ta = $(".ccomp textarea", host); ta.focus();
-      ta.addEventListener("keydown", e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $(".ccomp [data-cm=post]", host).click(); } if (e.key === "Escape") $(".ccomp", host).remove(); });
+      composerKeys(host.lastElementChild);
       return;
     }
     case "reply": {
       $$(".ccomp", th).forEach(x => x.remove());
       th.insertAdjacentHTML("beforeend", composerHtml("Reply…", id));
-      $(".ccomp textarea", th).focus();
+      composerKeys(th.lastElementChild);
       return;
     }
     case "cancel": comp.remove(); return;
@@ -731,7 +754,7 @@ async function exportDialog(slug, only) {
   const signBox = () => {
     $("#x-sign", root).innerHTML = p.needsSignoff ? `<div class="warnbox xsign">${icon("warning-circle")}<div><b>Words v${p.version} aren't approved yet</b><span>${esc(signedBy(p))}. These files would carry wording no one has signed off.</span><div class="row"><button class="btn sm primary" id="x-approve" ${countChecks(p.content) ? "disabled" : ""}>${icon("seal-check", "sm")}Approve v${p.version}, then export</button><button class="btn sm" id="x-review">Review the changes</button></div></div></div>` : "";
     const a = $("#x-approve", root);
-    if (a) a.addEventListener("click", async () => { try { await call("words:approve", slug); p = await call("piece:get", slug); if (S.slug === slug) S.piece = p; signBox(); sync(); toast(`Approved v${p.version}`); } catch (e) { toast(e.message, "error"); } });
+    if (a) a.addEventListener("click", async () => { try { await call("words:approve", slug, p.version); p = await call("piece:get", slug); if (S.slug === slug) S.piece = p; signBox(); sync(); toast(`Approved v${p.version}`); } catch (e) { toast(e.message, "error"); } });
     const rv = $("#x-review", root);
     if (rv) rv.addEventListener("click", () => { close(); if (S.slug !== slug) openPiece(slug, "words"); else { S.tab = "words"; renderContent(); } });
   };
@@ -1073,7 +1096,8 @@ async function act(name, el = {}, e) {
         const t = $(`[data-cid="${CSS.escape(c.id)}"]`); if (t) { t.scrollIntoView({ block: "center" }); t.classList.add("flash"); }
         break;
       }
-      case "signoff": { const r = await call("words:approve", S.slug); toast(`Approved v${r.version}. Exports now carry signed-off words.`); loadPiece(S.slug, true); break; }
+      case "toggle-resolved": S.showResolved = !S.showResolved; renderContent(); break;
+      case "signoff": { const r = await call("words:approve", S.slug, S.piece && S.piece.version); toast(`Approved v${r.version}. Exports now carry signed-off words.`); loadPiece(S.slug, true); break; }
       case "compare": { const h = (S.piece.history || []).find(x => x.id === d.v); compareDialog(d.v, h ? `Words at v${h.version || "?"} compared with now` : "Compare versions"); break; }
       case "compare-approved": { const h = (S.piece.history || []).find(x => x.version === S.piece.approvedVersion); if (h) compareDialog(h.id, `Approved v${S.piece.approvedVersion} compared with now (v${S.piece.version})`); else toast("Studio has no copy of the approved version to compare with."); break; }
       case "name-version": { const n = await textPrompt("Name this version", "A name to find it by in History, like “Sent to Dana for review”", ""); if (n) { await call("history:name", S.slug, n); toast("Version named"); loadPiece(S.slug, true); } break; }

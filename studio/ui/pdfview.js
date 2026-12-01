@@ -31,6 +31,9 @@ export async function openPdf(url) {
   return { doc, pages, url };
 }
 
+// Let a document's worker and memory go.
+export function closePdf(pdf) { try { if (pdf && pdf.doc) pdf.doc.destroy(); } catch { /* already gone */ } }
+
 // Where a piece of text is: the page it starts on and the place on that page, searching from a cursor onwards first, so
 // blocks are found in reading order even when two of them start with the same words.
 export function locate(pdf, text, from = { page: 0, at: 0 }) {
@@ -74,10 +77,11 @@ export function paginate(pdf, blocks) {
     const start = locate(pdf, b.text, cur);
     if (!start) { out[b.id] = { page: cur.page, found: false }; continue; }
     const tail = norm(b.text).slice(-24);
-    let endPage = start.page;
-    if (tail.length >= 8) for (let p = start.page; p < pdf.pages.length; p++) { const i = pdf.pages[p].text.indexOf(tail, p === start.page ? start.at : 0); if (i >= 0) { endPage = p; break; } }
+    let endPage = start.page, endAt = start.end;
+    if (tail.length >= 8) for (let p = start.page; p < pdf.pages.length; p++) { const i = pdf.pages[p].text.indexOf(tail, p === start.page ? start.at : 0); if (i >= 0) { endPage = p; endAt = i + tail.length; break; } }
     out[b.id] = { page: start.page, endPage, found: true };
-    cur = { page: start.page, at: start.end };
+    // The next block is looked for after the whole of this one, so a short heading can't match inside it.
+    cur = { page: endPage, at: endAt };
   }
   return out;
 }
