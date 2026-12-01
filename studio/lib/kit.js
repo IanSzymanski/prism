@@ -49,11 +49,45 @@ const OUT = {
   web: f => `out/${f}`,
 };
 
+// Exported copies get tidy names: a word Prism repeats so two outputs never share a tag (maple-ridge-brochure +
+// brochure) is said once (maple-ridge-brochure.pdf). The files in out/ keep the kit's own names.
+const cleanName = n => String(n).replace(/(^|-)([a-z0-9]+)(?:-\2)+(?=-|\.|$)/gi, "$1$2");
+function copyClean(from, to, renames = new Map(), top = true, since = 0) {
+  if (fs.statSync(from).isDirectory()) {
+    fs.mkdirSync(to, { recursive: true });
+    for (const e of fs.readdirSync(from)) if (!e.startsWith(".") && (!since || fs.statSync(path.join(from, e)).isDirectory() || fs.statSync(path.join(from, e)).mtimeMs >= since)) { const n = cleanName(e); if (n !== e) renames.set(e, n); copyClean(path.join(from, e), path.join(to, n), renames, false, since); }
+    // Pages and captions in a folder name its other files (an email's images, a post's pictures): they follow the
+    // tidy names too, so nothing in the copy points at a file that isn't there.
+    if (top && renames.size) {
+      const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(x => x.isDirectory() ? walk(path.join(d, x.name)) : [path.join(d, x.name)]);
+      const pairs = [...renames].sort((a, b) => b[0].length - a[0].length);
+      for (const f of walk(to).filter(f => /\.(html?|md|txt|json|css|xml)$/i.test(f))) {
+        const t = fs.readFileSync(f, "utf8");
+        let u = t;
+        for (const [a, b] of pairs) u = u.split(a).join(b);
+        if (u !== t) fs.writeFileSync(f, u);
+      }
+    }
+  } else fs.copyFileSync(from, to);
+}
+
 class Kit {
   constructor({ settings = {}, resourcesPath } = {}) {
     this.settings = settings;
     this.resourcesPath = resourcesPath;
     this.synced = new Set();
+    this.queues = new Map();
+  }
+  // One build at a time per format of a piece: the kit writes the same intermediate files for a build, a preview and a
+  // print copy of a format, so two at once would trip over each other.
+  serial(dir, name, fn) {
+    const key = `${dir}\u0000${name}`;
+    const prev = this.queues.get(key) || Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    const tail = run.catch(() => {});
+    this.queues.set(key, tail);
+    tail.then(() => { if (this.queues.get(key) === tail) this.queues.delete(key); });
+    return run;
   }
   plugin() {
     const p = pluginDir(this.settings, this.resourcesPath);
@@ -92,7 +126,10 @@ class Kit {
 
   // Build one format the way the produce skill does: build (the kit's number check runs inside it), verify, record the
   // export, and a preview sheet for page formats. Films are made in Claude Motion, not here.
-  async build(ws, slug, name, onLine = () => {}) {
+  build(ws, slug, name, onLine = () => {}) {
+    return this.serial(W.resolvePiece(ws, slug), name, () => this.buildNow(ws, slug, name, onLine));
+  }
+  async buildNow(ws, slug, name, onLine = () => {}, extra = []) {
     const dir = W.resolvePiece(ws, slug);
     const file = path.join(dir, "formats", `${name}.md`);
     if (!fs.existsSync(file)) throw new Error(`formats/${name}.md doesn't exist`);
@@ -106,7 +143,7 @@ class Kit {
     const target = OUT[kind](name, tag);
     const cmd = kind === "email" ? "email" : kind;
     onLine({ stream: "info", text: `Building ${name} → ${target}` });
-    const b = await this.runKit(ws, [cmd, `formats/${name}.md`, target], { cwd: dir, onLine });
+    const b = await this.runKit(ws, [cmd, `formats/${name}.md`, target, ...(kind === "social" ? extra : [])], { cwd: dir, onLine });
     if (b.code !== 0) return { ok: false, step: "build", target, log: b.text };
     onLine({ stream: "info", text: "Verifying" });
     const v = await this.runKit(ws, ["verify", target], { cwd: dir, onLine });
@@ -116,6 +153,82 @@ class Kit {
       if (kind === "sheet") await this.runKit(ws, ["preview", `out/${tag}-preview.png`, target], { cwd: dir, onLine });
     }
     return { ok: verified, step: verified ? "done" : "verify", target, tag };
+  }
+
+  // The real file in the brand, rebuilt after each design edit for the preview beside the board. It goes to the piece's
+  // .prism/studio/preview/, never to out/, and records no export: delivered files only come from an export.
+  preview(ws, slug, name, onLine = () => {}) {
+    return this.serial(W.resolvePiece(ws, slug), name, () => this.previewNow(ws, slug, name, onLine));
+  }
+  async previewNow(ws, slug, name, onLine = () => {}) {
+    const dir = W.resolvePiece(ws, slug);
+    const file = path.join(dir, "formats", `${name}.md`);
+    if (!fs.existsSync(file)) throw new Error(`formats/${name}.md doesn't exist`);
+    const kind = W.formatKind(name, W.frontMatter(fs.readFileSync(file, "utf8")).data);
+    if (!kind || !OUT[kind] || kind === "deck") return { ok: false, kind, reason: kind === "deck" ? "Decks open in PowerPoint or Keynote; export the deck to see it." : "This format has no preview." };
+    const rel = kind === "sheet" ? `.prism/studio/preview/${name}.pdf` : `.prism/studio/preview/${name}`;
+    const abs = path.join(dir, rel);
+    if (kind !== "sheet") fs.rmSync(abs, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    const r = await this.runKit(ws, [kind, `formats/${name}.md`, rel], { cwd: dir, onLine });
+    if (r.code !== 0) return { ok: false, kind, error: r.lines.map(l => l.text).filter(t => t.trim()).slice(-6).join("\n") };
+    const warnings = r.lines.map(l => l.text.trim()).filter(t => /warn|overflow|cut off|too long|orphan|widow|low resolution|missing image|doesn't fit|does not fit|empty/i.test(t) && !/^wrote /.test(t)).map(t => t.replace(/^\[\w+\]\s*/, ""));
+    const pages = +((/\((\d+) pages?\)/.exec(r.text) || [])[1] || 0) || null;
+    const files = kind === "sheet" ? [rel] : (fs.existsSync(abs) ? fs.readdirSync(abs).filter(f => /\.(png|html)$/i.test(f) && !/preview|-dark\.png$/i.test(f)).sort().map(f => `${rel}/${f}`) : []);
+    return { ok: true, kind, files, at: Date.now(), warnings, pages };
+  }
+
+  // Export: build and verify each chosen format (which records the export, as the produce skill does), add the white
+  // print copy of page formats when asked, and copy the finished files into a folder the person chose.
+  async exportTo(ws, slug, names, dest, { print = false, bleed = false, fonts = false, scale = 1 } = {}, onLine = () => {}) {
+    const dir = W.resolvePiece(ws, slug);
+    fs.mkdirSync(dest, { recursive: true });
+    const results = [];
+    for (const name of names) {
+      // A card going to a commercial printer gets 1/8 in of bleed: a front matter setting of its own format file.
+      if (/^5x7/.test(name)) {
+        const f = path.join(dir, "formats", `${name}.md`), t = fs.readFileSync(f, "utf8");
+        const has = /^bleed:\s*(true|yes)\s*$/m.test(t);
+        if (bleed !== has) fs.writeFileSync(f, require("./blocks").frontSet(t, "bleed", bleed ? "true" : null));
+      }
+      const t0 = Date.now() - 2000;
+      const { r, items } = await this.serial(dir, name, async () => {
+        const r = await this.buildNow(ws, slug, name, onLine, scale === 2 ? ["--2x"] : []);
+        const items = r.ok ? [r.target] : [];
+        if (r.ok && print && W.formatKind(name, W.frontMatter(fs.readFileSync(path.join(dir, "formats", `${name}.md`), "utf8")).data) === "sheet") {
+          const p = await this.runKit(ws, ["sheet", `formats/${name}.md`, `out/${r.tag}-print.pdf`, "--print"], { cwd: dir, onLine });
+          if (p.code === 0) items.push(`out/${r.tag}-print.pdf`);
+        }
+        return { r, items };
+      });
+      const copied = [];
+      if (r.ok) {
+        // An earlier export of this format in the same folder moves to Superseded, so the folder holds one current set.
+        const names = items.map(it => cleanName(path.basename(it)));
+        const stem = names[0] ? names[0].replace(/-v\d+.*$/, "").replace(/\.[^.]+$/, "") : null;
+        if (stem) for (const old of fs.readdirSync(dest)) {
+          if (names.includes(old) || !(old.startsWith(stem + "-v") || old.startsWith(stem + "."))) continue;
+          fs.mkdirSync(path.join(dest, "Superseded"), { recursive: true });
+          fs.rmSync(path.join(dest, "Superseded", old), { recursive: true, force: true });
+          fs.renameSync(path.join(dest, old), path.join(dest, "Superseded", old));
+        }
+        for (const it of items) {
+          const from = path.join(dir, it), to = path.join(dest, cleanName(path.basename(it)));
+          if (fs.existsSync(to) && fs.statSync(to).isDirectory()) fs.rmSync(to, { recursive: true, force: true });
+          copyClean(from, to, new Map(), true, fs.statSync(from).isDirectory() ? t0 : 0);
+          copied.push(path.basename(to));
+        }
+      }
+      results.push({ name, ok: r.ok, step: r.step, copied, log: r.log });
+    }
+    // The brand's fonts, so a deck can be edited and presented on another computer.
+    if (fonts && results.some(r => r.ok && /^deck/.test(r.name))) {
+      const brand = W.frontMatter(fs.existsSync(path.join(dir, "content.md")) ? fs.readFileSync(path.join(dir, "content.md"), "utf8") : "").data.brand;
+      const zip = path.join(dest, "Brand fonts for PowerPoint.zip");
+      const f = await this.runKit(ws, ["fonts", zip, ...(brand ? [brand] : [])], { cwd: dir, onLine });
+      if (f.code === 0) results.push({ name: "fonts", ok: true, copied: [path.basename(zip)] });
+    }
+    return { ok: results.every(r => r.ok), results, dest };
   }
 
   // Design-mode boards for one or more formats, written to <piece>/wire/<format>/ (no canvas).
@@ -156,4 +269,4 @@ function parseReport(text) {
   return items;
 }
 
-module.exports = { Kit, run, pluginDir, kitSource, pluginVersion, parseReport };
+module.exports = { cleanName, copyClean, Kit, run, pluginDir, kitSource, pluginVersion, parseReport };

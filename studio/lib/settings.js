@@ -4,6 +4,7 @@ const fs = require("fs"), path = require("path");
 
 const DEFAULTS = {
   workspace: null,
+  name: "",
   recent: [],
   claudePath: "",
   bashPath: "",
@@ -13,6 +14,8 @@ const DEFAULTS = {
   allowCommands: true,
   model: "",
   view: "grid",
+  theme: "system",
+  technical: false,
 };
 
 class Settings {

@@ -90,12 +90,15 @@ test("pieces are listed with their stage, checks, formats and title", () => {
   assert.equal(by(s.fresh).title, "Open house invite");
   assert.equal(by(s.draft).stage, "draft");
   assert.equal(by(s.draft).checks, 3);
-  assert.equal(by(s.draft).title, "How Cedar Hollow got its afternoons back");
+  assert.equal(by(s.draft).title, "Cedar Hollow draft", "a piece keeps its working title");
+  assert.equal(by(s.draft).headline, "How Cedar Hollow got its afternoons back", "and shows its headline beside it");
   assert.equal(by(s.approved).stage, "approved");
   assert.equal(by(s.design).stage, "design");
-  assert.deepEqual(by(s.design).formats.map(f => [f.name, f.kind, f.board]), [["carousel", "social", "none"], ["deck", "deck", "none"], ["sheet", "sheet", "none"]]);
+  assert.deepEqual(by(s.design).formats.map(f => [f.name, f.kind, f.board]), [["sheet", "sheet", "none"], ["deck", "deck", "none"], ["carousel", "social", "none"]], "the page format comes first, then the deck, then the rest");
   assert.equal(by(s.design).thumb, "images/cedar-hollow-hero.jpg");
-  assert.equal(by(s.quick).stage, "quick");
+  assert.equal(by(s.quick).stage, "design");
+  assert.equal(by(s.quick).quick, true);
+  assert.equal(by(s.fresh).stageLabel, "New");
   assert.equal(by(s.quick).title, "Quick flyer");
 });
 
@@ -118,6 +121,20 @@ test("a piece whose every format is exported at the current version reads as exp
   p = W.listPieces(s.ws).pieces.find(x => x.slug === s.design);
   assert.equal(p.stage, "design");
   assert.equal(p.formats.find(f => f.name === "deck").exported.current, false);
+});
+
+test("a piece is duplicated with its files but its own conversation and no canvas", () => {
+  const s = sampleWorkspace();
+  const dir = path.join(s.ws, s.design);
+  write(path.join(dir, ".prism", "state.json"), JSON.stringify({ canvas: { url: "https://claude.ai/artifact/abc" }, exports: {}, session: "open" }));
+  write(path.join(dir, ".prism", "studio-chat.jsonl"), '{"role":"user","text":"hi"}\n');
+  const copy = W.duplicatePiece(s.ws, s.design);
+  assert.equal(copy, `${s.design}-copy`);
+  const p = W.listPieces(s.ws).pieces.find(x => x.slug === copy);
+  assert.equal(p.title, "Cedar Hollow (copy)");
+  assert.equal(p.canvas, null);
+  assert.ok(!fs.existsSync(path.join(s.ws, copy, ".prism", "studio-chat.jsonl")));
+  assert.equal(p.formats.length, 3);
 });
 
 test("organization: pins, archive, collections", () => {
@@ -309,4 +326,107 @@ test("boards build, an edit is read back into the format file, and a sheet build
   assert.ok(sheet.outputs.some(o => o.preview));
   assert.equal(p.thumb, `out/${s.design}-sheet-v2-preview.png`);
   await assert.rejects(kit.build(s.ws, s.design, "missing"), /doesn't exist/);
+});
+
+test("renaming a piece changes its name in Studio, not its words or folder", () => {
+  const s = sampleWorkspace();
+  const before = fs.readFileSync(path.join(s.ws, s.approved, "content.md"), "utf8");
+  assert.equal(W.renamePiece(s.ws, s.approved, "  Cedar Hollow, final  "), "Cedar Hollow, final");
+  const p = W.listPieces(s.ws).pieces.find(x => x.slug === s.approved);
+  assert.equal(p.title, "Cedar Hollow, final");
+  assert.equal(fs.readFileSync(path.join(s.ws, s.approved, "content.md"), "utf8"), before);
+  assert.ok(fs.existsSync(path.join(s.ws, s.approved)));
+});
+
+test("a build and a preview of the same format at once both finish (they take turns)", { skip: !kitReady && "no kit tools here", timeout: 600000 }, async () => {
+  const s = sampleWorkspace();
+  const kit = new K.Kit({ settings: {} });
+  const order = [];
+  const [b, p] = await Promise.all([
+    kit.build(s.ws, s.design, "sheet").then(r => { order.push("build"); return r; }),
+    kit.preview(s.ws, s.design, "sheet").then(r => { order.push("preview"); return r; }),
+  ]);
+  assert.equal(b.ok, true, b.log);
+  assert.equal(p.ok, true, p.error);
+  assert.deepEqual(order, ["build", "preview"], "the second waits for the first");
+  assert.equal(kit.queues.size, 0, "nothing left queued");
+});
+
+test("sign-off follows the words: a reused version number with other words needs approval, restored words don't", () => {
+  const s = sampleWorkspace();
+  const dir = path.join(s.ws, s.approved), f = path.join(dir, "content.md");
+  const v2 = fs.readFileSync(f, "utf8");
+  W.ensureBaseline(dir);
+  const by = () => W.listPieces(s.ws).pieces.find(x => x.slug === s.approved);
+  assert.equal(by().needsSignoff, false);
+  // The same words with only bookkeeping changed: still approved.
+  fs.writeFileSync(f, v2.replace(/^version: .*$/m, "version: 3"));
+  assert.equal(by().needsSignoff, false, "a version bump alone isn't a change to the words");
+  // Different words at the approved version number: needs approval.
+  fs.writeFileSync(f, v2.replace("Cedar Hollow Family Services is", "Cedar Hollow Family Services, a county partner, is"));
+  assert.equal(by().needsSignoff, true, "other words under the same version number need approval");
+  assert.ok(by().sinceApproval.length >= 1);
+  // Back to the approved words (a restore): approved again.
+  fs.writeFileSync(f, v2);
+  assert.equal(by().needsSignoff, false);
+});
+
+test("comments: an unreadable file is set aside, not written over", () => {
+  const Cm = require("../lib/comments");
+  const dir = tmp();
+  Cm.add(dir, { target: { kind: "words", anchor: "First paragraph" }, text: "One", author: "A" });
+  assert.equal(Cm.list(dir).length, 1);
+  fs.writeFileSync(path.join(dir, ".prism", "studio-comments.json"), "{ not json");
+  assert.deepEqual(Cm.list(dir), [], "reading a broken file shows nothing");
+  Cm.add(dir, { target: { kind: "words", anchor: "Second" }, text: "Two", author: "B" });
+  const kept = fs.readdirSync(path.join(dir, ".prism")).filter(n => /unreadable/.test(n));
+  assert.equal(kept.length, 1, "the broken file is kept beside the new one");
+  assert.equal(Cm.list(dir).length, 1);
+  assert.throws(() => Cm.add(dir, { target: { kind: "words", anchor: "" }, text: "x" }), /pinned/);
+});
+
+test("exported folders keep their references after names are tidied", () => {
+  const src = path.join(tmp(), "maple-ridge-social"), dst = path.join(tmp(), "out");
+  write(path.join(src, "maple-ridge-social-social-quote.png"), "png");
+  write(path.join(src, "maple-ridge-social-captions.md"), "![](maple-ridge-social-social-quote.png)\n");
+  K.copyClean(src, dst);
+  assert.ok(fs.existsSync(path.join(dst, "maple-ridge-social-quote.png")));
+  assert.equal(fs.readFileSync(path.join(dst, "maple-ridge-social-captions.md"), "utf8"), "![](maple-ridge-social-quote.png)\n");
+});
+
+test("named versions outlive the automatic ones", () => {
+  const H = require("../lib/history");
+  const s = sampleWorkspace();
+  const dir = path.join(s.ws, s.approved);
+  const named = H.snapshot(dir, "Sent to Dana", "named");
+  for (let i = 0; i < 65; i++) H.snapshot(dir, `Before edit ${i}`, "design");
+  const ids = H.list(dir).map(h => h.id);
+  assert.ok(ids.includes(named), "the named version is still kept");
+  assert.equal(H.list(dir).filter(h => h.kind !== "named").length, 60);
+});
+
+test("a re-export moves the format's earlier files to Superseded and copies only this build's files", { skip: !kitReady && "no kit tools here", timeout: 600000 }, async () => {
+  const s = sampleWorkspace();
+  const kit = new K.Kit({ settings: {} });
+  const dest = path.join(tmp(), "Exports");
+  fs.mkdirSync(dest, { recursive: true });
+  fs.writeFileSync(path.join(dest, `${s.design}-sheet-v1.pdf`), "old");
+  const r = await kit.exportTo(s.ws, s.design, ["sheet"], dest, { print: true });
+  assert.equal(r.ok, true);
+  const now = fs.readdirSync(dest).sort();
+  assert.ok(now.includes(`${s.design}-sheet-v2.pdf`) && now.includes(`${s.design}-sheet-v2-print.pdf`), now.join(", "));
+  assert.deepEqual(fs.readdirSync(path.join(dest, "Superseded")), [`${s.design}-sheet-v1.pdf`]);
+});
+
+test("a piece whose words changed after approval is not shown as finished", () => {
+  const s = sampleWorkspace();
+  const dir = path.join(s.ws, s.design), f = path.join(dir, "content.md");
+  W.ensureBaseline(dir);
+  const fmt = W.listPieces(s.ws).pieces.find(x => x.slug === s.design).formats;
+  write(path.join(dir, ".prism", "state.json"), JSON.stringify({ exports: Object.fromEntries(fmt.map(x => [x.name, { content_version: 3, at: new Date().toISOString(), format_sha: "x" }])) }));
+  fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(/^version: .*$/m, "version: 3").replace("Cedar Hollow Family Services is", "Cedar Hollow, a county partner, is"));
+  const p = W.listPieces(s.ws).pieces.find(x => x.slug === s.design);
+  assert.equal(p.needsSignoff, true);
+  assert.notEqual(p.stage, "exported");
+  assert.equal(p.exportedUnapproved, true);
 });

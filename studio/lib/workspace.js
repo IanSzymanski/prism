@@ -7,6 +7,7 @@ const SKIP_DIRS = new Set([".prism-kit", ".prism", ".git", "node_modules", "dist
 const TEXT_EXT = new Set([".md", ".txt", ".json", ".csv", ".html"]);
 const KIND_ORDER = ["html-email", "5x7", "sheet", "brochure", "deck", "carousel", "social", "stories", "story", "email", "blog", "illustration", "web", "motion"];
 const KIND_OF = { sheet: "sheet", brochure: "sheet", "5x7": "sheet", deck: "deck", social: "social", story: "social", stories: "social", carousel: "social", email: "social", "html-email": "email", blog: "blog", illustration: "illustration", web: "web", motion: "motion" };
+const DESCRIBE = { sheet: "Letter PDF", brochure: "Trifold brochure, Letter PDF", "5x7": "5 × 7 in card, PDF", deck: "16:9 PowerPoint deck", social: "Social posts, PNG", story: "Stories, 1080 × 1920 PNG", stories: "Stories, 1080 × 1920 PNG", carousel: "Carousel panels, PNG", email: "Email header images, PNG", "html-email": "HTML email", blog: "Blog post and header image", illustration: "Website illustration", web: "Website page", motion: "Animated film, made in Claude Motion" };
 const LABEL = { sheet: "Sheet", brochure: "Brochure", "5x7": "5x7 card", deck: "Deck", social: "Social posts", story: "Story", stories: "Stories", carousel: "Carousel", email: "Email header", "html-email": "HTML email", blog: "Blog post", illustration: "Website illustration", web: "Website page", motion: "Animated film" };
 
 const read = (f, fallback = null) => { try { return fs.readFileSync(f, "utf8"); } catch { return fallback; } };
@@ -47,6 +48,10 @@ function formatKind(name, fm = {}) {
   if (layout === "brochure" || layout === "5x7") return "sheet";
   const key = KIND_ORDER.find(k => name === k || name.startsWith(k + "-"));
   return key ? KIND_OF[key] : null;
+}
+function formatDescribe(name) {
+  const key = KIND_ORDER.find(k => name === k || name.startsWith(k + "-"));
+  return key ? DESCRIBE[key] : "Format file";
 }
 function formatLabel(name) {
   const key = KIND_ORDER.find(k => name === k || name.startsWith(k + "-"));
@@ -101,10 +106,11 @@ function readState(dir) { try { return JSON.parse(read(path.join(dir, ".prism", 
 function formatsOf(dir) {
   const fdir = path.join(dir, "formats");
   if (!isDir(fdir)) return [];
-  return fs.readdirSync(fdir).filter(f => f.endsWith(".md") && !f.startsWith(".")).sort().map(f => {
+  return fs.readdirSync(fdir).filter(f => f.endsWith(".md") && !f.startsWith(".")).sort((a, b) => PRIMARY(a) - PRIMARY(b) || a.localeCompare(b)).map(f => {
     const name = f.slice(0, -3), text = read(path.join(fdir, f), "");
     const fm = frontMatter(text).data;
-    return { name, file: `formats/${f}`, kind: formatKind(name, fm), label: formatLabel(name), layout: fm.layout || null, hash: sha(text), mtime: mtime(path.join(fdir, f)) };
+    const thumb = path.join(dir, ".prism", "studio", "thumbs", `${name}-board.png`);
+    return { name, file: `formats/${f}`, kind: formatKind(name, fm), label: formatLabel(name), describe: formatDescribe(name), layout: fm.layout || null, hash: sha(text), mtime: mtime(path.join(fdir, f)), thumbAt: exists(thumb) ? mtime(thumb) : 0 };
   });
 }
 
@@ -132,18 +138,107 @@ function outputsFor(dir, slug, f, state, version) {
 }
 
 // The first picture worth showing on a card: a preview sheet, else the first PNG in out/, else the piece's first photo.
-function thumbOf(dir) {
+// A format's picture: the newest real rendering (a preview build Studio made, or the exported file's preview), or the
+// design board's picture when it is newer than both (the layout changed and the real file is still rebuilding).
+function formatThumb(dir, f) {
+  const thumbs = path.join(dir, ".prism", "studio", "thumbs");
+  const real = path.join(thumbs, `${f.name}.png`), board = path.join(thumbs, `${f.name}-board.png`);
+  const out = path.join(dir, "out");
+  let exp = null;
+  if (isDir(out)) {
+    const files = fs.readdirSync(out);
+    const sheet = files.filter(x => x.endsWith("-preview.png") && x.includes(`-${f.name}`)).sort().pop();
+    if (sheet) exp = path.join(out, sheet);
+    else if (isDir(path.join(out, f.name))) { const d = path.join(out, f.name), fs_ = fs.readdirSync(d).sort(); const pv = fs_.find(x => /-preview\.png$/i.test(x) && !/dark/i.test(x)) || fs_.find(x => /\.png$/i.test(x) && !/dark|preview/i.test(x)); if (pv) exp = path.join(d, pv); }
+  }
+  const reals = [real, exp].filter(p => p && fs.existsSync(p)).sort((a, b) => mtime(b) - mtime(a));
+  const best = reals[0] || null;
+  if (fs.existsSync(board) && (!best || mtime(board) > mtime(best) + 1000)) return { file: board, kind: "board" };
+  return best ? { file: best, kind: "real" } : null;
+}
+// The format a piece is known by: its page format first, then a deck, then the rest.
+const PRIMARY = n => /^(sheet|one-?pager|case-study)/.test(n) ? 0 : /^brochure/.test(n) ? 1 : /^5x7/.test(n) ? 2 : /^deck/.test(n) ? 3 : /^(social|carousel|story)/.test(n) ? 4 : /email/.test(n) ? 5 : 6;
+function thumbOf(dir, formats) {
   const pick = (d, test) => { if (!isDir(d)) return null; const f = fs.readdirSync(d).filter(test).sort()[0]; return f ? path.join(d, f) : null; };
   const out = path.join(dir, "out");
+  for (const f of [...(formats || formatsOf(dir))].filter(x => x.kind !== "motion").sort((a, b) => PRIMARY(a.name) - PRIMARY(b.name))) {
+    const t = formatThumb(dir, f);
+    if (t) return path.relative(dir, t.file).split(path.sep).join("/");
+  }
   let t = pick(out, f => f.endsWith("-preview.png"));
-  if (!t && isDir(out)) for (const sub of fs.readdirSync(out).sort()) { t = pick(path.join(out, sub), f => /\.png$/i.test(f) && !/preview/.test(f)); if (t) break; }
+  if (!t && isDir(out)) for (const sub of fs.readdirSync(out).sort()) {
+    const d = path.join(out, sub);
+    t = pick(d, f => /-preview\.png$/i.test(f) && !/dark/i.test(f)) || pick(d, f => /\.png$/i.test(f) && !/dark|preview/i.test(f));
+    if (t) break;
+  }
   if (!t) t = pick(out, f => /\.png$/i.test(f));
   if (!t) t = pick(path.join(dir, "images"), f => /\.(jpe?g|png|webp)$/i.test(f));
   return t ? path.relative(dir, t).split(path.sep).join("/") : null;
 }
 
 const STAGES = ["new", "draft", "approved", "design", "exported"];
-const STAGE_LABEL = { new: "Material in", draft: "In proof", approved: "Approved", design: "In design", exported: "Exported", quick: "Quick" };
+const STAGE_LABEL = { new: "New", draft: "In proof", approved: "Approved", design: "In design", exported: "Exported" };
+
+// ---- sign-off ---------------------------------------------------------------------------------------------------------------
+// Prism marks content.md approved and bumps its version for every revision after that (a chat request, a design-mode
+// retype, a fix), adding a line to its changes: list. Studio keeps who signed off which version, and when, in
+// <piece>/.prism/studio-approvals.json, so a version newer than the last sign-off reads as not approved yet, whoever
+// made the change, until someone approves it again.
+const approvalsFile = dir => path.join(dir, ".prism", "studio-approvals.json");
+function approvals(dir) { try { const a = JSON.parse(read(approvalsFile(dir), "[]")); return Array.isArray(a) ? a.filter(x => x && Number.isFinite(+x.version)) : []; } catch { return []; } }
+function addApproval(dir, rec) {
+  const list = approvals(dir);
+  list.push({ at: new Date().toISOString(), ...rec, version: +rec.version });
+  fs.mkdirSync(path.dirname(approvalsFile(dir)), { recursive: true });
+  fs.writeFileSync(approvalsFile(dir), JSON.stringify(list, null, 1) + "\n");
+  return list;
+}
+const versionOf = fm => +String((fm && fm.version) || "0").replace(/^v/i, "") || 0;
+// A fingerprint of the words themselves: the body and the front matter, less the lines Prism and Studio change for
+// bookkeeping (version, status, the changes list). Two versions with the same words have the same fingerprint, so a
+// restore or an undo that brings back signed-off words reads as approved, and a reused version number with other
+// words does not.
+function wordsHash(content) {
+  const src = String(content || "").replace(/\r\n/g, "\n");
+  const m = /^\uFEFF?---\n([\s\S]*?)\n---[ \t]*\n?/.exec(src);
+  let fm = m ? m[1] : "";
+  fm = fm.replace(/^(changes|exports):[ \t]*\n(?:[ \t]+-.*(?:\n|$))*/gm, "").split("\n").filter(l => !/^(version|status|changes|exports):/.test(l)).join("\n");
+  const body = (m ? src.slice(m[0].length) : src).replace(/[ \t]+$/gm, "").trim();
+  return crypto.createHash("sha256").update(fm.trim() + "\n---\n" + body).digest("hex").slice(0, 16);
+}
+// Words approved before Studio kept sign-offs count as signed off at the version they had when Studio first saw them.
+function ensureBaseline(dir) {
+  if (fs.existsSync(approvalsFile(dir))) return false;
+  const f = path.join(dir, "content.md"), c = read(f);
+  if (!c) return false;
+  const { data } = frontMatter(c);
+  if (String(data.status).toLowerCase() !== "approved") return false;
+  addApproval(dir, { version: versionOf(data), hash: wordsHash(c), by: "You", via: "Prism", at: new Date(mtime(f) || Date.now()).toISOString(), baseline: true });
+  return true;
+}
+// The lines of content.md's changes: list, as { v, how, text }.
+function changeLines(content) {
+  const fm = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(String(content || ""));
+  const block = fm ? (/^changes:[ \t]*\r?\n((?:[ \t]+-.*(?:\r?\n|$))*)/m.exec(fm[1] + "\n") || [, ""])[1] : "";
+  return block.split(/\r?\n/).map(l => l.replace(/^\s+-\s*/, "").trim()).filter(Boolean).map(l => {
+    let t = l;
+    if (/^"/.test(t)) { try { t = JSON.parse(t); } catch { t = t.replace(/^"|"$/g, ""); } } else t = t.replace(/^'|'$/g, "");
+    const m = /^v(\d+)\s*·\s*(?:([\w-]+)(?:\s*\(([^)]*)\))?:\s*)?(.*)$/.exec(t);
+    return m ? { v: +m[1], how: (m[2] || "").toLowerCase(), who: m[3] || null, text: m[4].trim() } : { v: 0, how: "", who: null, text: t };
+  });
+}
+function signoff(dir, content, fm) {
+  const approved = String(fm.status).toLowerCase() === "approved";
+  if (!approved) return { approvedVersion: null, needsSignoff: false, sinceApproval: [], lastApproval: null };
+  const list = approvals(dir), last = list[list.length - 1] || null, version = versionOf(fm);
+  const approvedVersion = last ? last.version : version;
+  // With a fingerprint, the words decide: anything other than the signed-off words needs approval. Older records
+  // without one fall back to the version number.
+  const needsSignoff = last && last.hash ? wordsHash(content) !== last.hash : version > approvedVersion;
+  let since = needsSignoff ? changeLines(content).filter(c => c.v > approvedVersion) : [];
+  if (needsSignoff && !since.length) since = [{ v: version, how: "", who: null, text: "the words differ from the approved version" }];
+  return { approvedVersion, needsSignoff, lastApproval: last, sinceApproval: since };
+}
 
 function summary(ws, slug, org) {
   const dir = path.join(ws, slug);
@@ -158,26 +253,36 @@ function summary(ws, slug, org) {
   for (const f of formats) {
     const rec = exports[f.name];
     f.board = boardStatus(dir, f);
+    { const t = formatThumb(dir, f); f.thumb = t ? { rel: path.relative(dir, t.file).split(path.sep).join("/"), kind: t.kind, at: Math.round(mtime(t.file)) } : null; }
     f.exported = rec ? { version: rec.content_version, at: rec.at, current: rec.content_version === version && rec.format_sha === f.hash.slice(0, 16) } : null;
   }
+  // One status for every piece. A quick piece (formats and no proofed words) is in design until its files are built.
+  const built = formats.filter(f => f.kind && f.kind !== "motion");
+  const allBuilt = built.length > 0 && built.every(f => f.exported && f.exported.current);
   let stage;
   if (!content && !formats.length) stage = "new";
-  else if (!content) stage = "quick";
+  else if (!content) stage = allBuilt ? "exported" : "design";
   else if (String(fm.status).toLowerCase() !== "approved") stage = "draft";
   else if (!formats.length) stage = "approved";
-  else stage = formats.filter(f => f.kind !== "motion").every(f => f.exported && f.exported.current) ? "exported" : "design";
+  else stage = allBuilt ? "exported" : "design";
   const firstHeading = (/^#{1,2}\s+(.+)$/m.exec(body) || [])[1];
-  const title = plain(fm.title) || (brief && brief.title) || plain(formats.length ? frontMatter(read(path.join(dir, formats[0].file), "")).data.title : "") || plain(firstHeading) || slug;
+  // The piece's own name stays put when its headline changes: a name given in Studio, else the working title it started
+  // with, else the headline.
+  const title = (brief && brief.name) || (brief && !brief.titleAuto && brief.title) || plain(fm.title) || (brief && brief.title) || plain(formats.length ? frontMatter(read(path.join(dir, formats[0].file), "")).data.title : "") || plain(firstHeading) || slug;
   const updated = Math.max(mtime(dir), mtime(path.join(dir, "content.md")), mtime(path.join(dir, "log.md")), mtime(path.join(dir, "out")), ...formats.map(f => f.mtime));
+  const so = signoff(dir, content, fm);
+  if (so.needsSignoff && stage === "exported") { stage = "design"; }
   return {
-    slug, title, subtitle: plain(fm.subtitle) || null, brand: fm.brand || (brief && brief.brand) || null,
+    slug, title, headline: plain(fm.title) || null, subtitle: plain(fm.subtitle) || null, brand: fm.brand || (brief && brief.brand) || null,
     status: fm.status || null, version, figures: fm.figures || null, package: fm.package || null,
+    ...so,
+    exportedUnapproved: so.needsSignoff && built.some(f => f.exported && f.exported.version >= version),
     exportsWanted: Array.isArray(fm.exports) ? fm.exports : (brief && brief.outputs) || [],
-    stage, stageLabel: STAGE_LABEL[stage], checks,
+    stage, stageLabel: STAGE_LABEL[stage], checks, quick: !content && formats.length > 0,
     formats: formats.map(({ hash, ...f }) => f),
     canvas: state && state.canvas && state.canvas.url ? state.canvas.url : null,
     session: state ? state.session : "none",
-    thumb: thumbOf(dir), updated,
+    thumb: thumbOf(dir, formats), updated,
     pinned: org.pinned.includes(slug), archived: org.archived.includes(slug),
     collections: org.collections.filter(c => c.pieces.includes(slug)).map(c => c.id),
   };
@@ -218,7 +323,7 @@ function pieceDetail(ws, slug) {
   return {
     ...s, dir, formats,
     content: read(path.join(dir, "content.md")), claims: read(path.join(dir, "claims.md")), log: read(path.join(dir, "log.md")),
-    images: read(path.join(dir, "images.md")),
+    images: read(path.join(dir, "images.md")), approvals: approvals(dir),
     sources: isDir(path.join(dir, "source")) ? fs.readdirSync(path.join(dir, "source")).filter(f => !f.startsWith(".")).sort() : [],
     files: walk(dir), state, chat,
     claude: (() => { try { return JSON.parse(read(path.join(dir, ".prism", "studio-claude.json"), "null")); } catch { return null; } })(),
@@ -268,6 +373,7 @@ function copyInto(destDir, files) {
 // and Studio's brief, which becomes the first message to Claude.
 function createPiece(ws, opts = {}) {
   const title = String(opts.title || "").trim() || "Untitled piece";
+  const titleAuto = !String(opts.title || "").trim() || !!opts.titleAuto;
   const slug = uniqueSlug(ws, opts.slug || title);
   const dir = path.join(ws, slug);
   for (const d of ["source", "formats", "out", ".prism"]) fs.mkdirSync(path.join(dir, d), { recursive: true });
@@ -279,7 +385,7 @@ function createPiece(ws, opts = {}) {
     sources.push(`pasted-${n}.md`);
   }
   const brief = {
-    title, slug, created: new Date().toISOString(), mode: opts.mode === "quick" ? "quick" : "full",
+    title, titleAuto: titleAuto || undefined, slug, created: new Date().toISOString(), mode: opts.mode === "quick" ? "quick" : "full",
     pieceType: opts.pieceType || null, outputs: Array.isArray(opts.outputs) ? opts.outputs : [], audience: opts.audience || null,
     brand: opts.brand || null, figures: opts.figures || null, notes: opts.request || null, sources,
   };
@@ -385,7 +491,7 @@ function search(ws, query, limit = 60) {
     if ([p.title, p.slug, p.subtitle, p.brand].some(v => v && v.toLowerCase().includes(q))) res.pieces.push({ slug: p.slug, title: p.title, stage: p.stageLabel });
     const dir = path.join(ws, p.slug);
     for (const f of walk(dir)) {
-      if (f.dir || f.rel.startsWith(".prism/")) continue;
+      if (f.dir || f.rel.startsWith(".prism/") || f.rel.startsWith("Exports/")) continue;
       if (loose(path.basename(f.rel)).includes(qn) && res.files.length < limit) res.files.push({ slug: p.slug, title: p.title, rel: f.rel });
       if (TEXT_EXT.has(path.extname(f.rel)) && f.size < 400000 && res.text.length < limit) {
         const text = read(path.join(dir, f.rel), "");
@@ -424,6 +530,32 @@ function findPrismFolders(roots, { maxDepth = 4, limit = 60, deadline = Date.now
   return found;
 }
 
+// A copy of a piece as a new piece beside it: same words, formats and files, its own conversation and no canvas link.
+function duplicatePiece(ws, slug) {
+  const from = resolvePiece(ws, slug);
+  const to = uniqueSlug(ws, `${slug}-copy`);
+  fs.cpSync(from, path.join(ws, to), { recursive: true, filter: src => !/[\\/]\.prism[\\/](studio[\\/](history|turns)|studio-chat\.jsonl|studio-claude\.json)/.test(src) });
+  const dir = path.join(ws, to);
+  const c = path.join(dir, "content.md"), b = path.join(dir, ".prism", "studio-brief.json");
+  if (exists(c)) fs.writeFileSync(c, read(c).replace(/^title:\s*(.*)$/m, (m, t) => `title: ${t.replace(/["']?$/, "")} (copy)${/["']$/.test(t) ? t.slice(-1) : ""}`));
+  if (exists(b)) { try { const j = JSON.parse(read(b)); j.title = `${j.title} (copy)`; fs.writeFileSync(b, JSON.stringify(j, null, 1)); } catch { /* keep */ } }
+  const st = path.join(dir, ".prism", "state.json");
+  if (exists(st)) { try { const j = JSON.parse(read(st)); j.canvas = null; j.session = "none"; j.coop = null; fs.writeFileSync(st, JSON.stringify(j, null, 1)); } catch { /* keep */ } }
+  return to;
+}
+
+// A name for the piece in Studio, kept apart from its headline (which is part of the approved words).
+function renamePiece(ws, slug, name) {
+  const dir = resolvePiece(ws, slug);
+  const f = path.join(dir, ".prism", "studio-brief.json");
+  let b = {};
+  try { b = JSON.parse(read(f, "{}")) || {}; } catch { b = {}; }
+  b.name = String(name || "").trim().slice(0, 120) || undefined;
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, JSON.stringify(b, null, 1) + "\n");
+  return b.name || null;
+}
+
 function createWorkspace(dir) {
   fs.mkdirSync(path.join(dir, ".prism"), { recursive: true });
   if (!exists(orgFile(dir))) writeOrg(dir, { collections: [], pinned: [], archived: [] });
@@ -433,5 +565,6 @@ function createWorkspace(dir) {
 module.exports = {
   frontMatter, formatKind, formatLabel, kebab, isPiece, isWorkspace, readOrg, updateOrg, listPieces, summary, pieceDetail,
   resolvePiece, inside, createPiece, briefPrompt, addFiles, locate, importPath, search, findPrismFolders, createWorkspace,
-  uniqueSlug, boardStatus, STAGES, STAGE_LABEL,
+  uniqueSlug, boardStatus, duplicatePiece, formatDescribe, renamePiece, STAGES, STAGE_LABEL,
+  approvals, addApproval, ensureBaseline, changeLines, versionOf, wordsHash,
 };

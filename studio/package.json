@@ -14,12 +14,13 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/lib.test.js",
+    "test": "node --test test/lib.test.js test/edit.test.js",
     "test:e2e": "node test/e2e.js",
     "icons": "node build/make-icons.js",
     "dist": "electron-builder --publish never",
     "dist:mac": "electron-builder --mac --publish never",
-    "dist:win": "electron-builder --win --publish never"
+    "dist:win": "electron-builder --win --publish never",
+    "tour": "node test/tour.js"
   },
   "devDependencies": {
     "electron": "45.3.3",
@@ -93,6 +94,12 @@
       ],
       "category": "Office",
       "icon": "build/icon.png"
-    }
+    },
+    "asarUnpack": [
+      "lib/printmarks.py"
+    ]
+  },
+  "dependencies": {
+    "pdfjs-dist": "^5.6.205"
   }
 }

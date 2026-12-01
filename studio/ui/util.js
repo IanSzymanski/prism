@@ -33,13 +33,12 @@ export function size(b) {
 export const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
 export const STAGES = [
-  { id: "new", label: "Material in", hue: "var(--faint)" },
+  { id: "new", label: "New", hue: "var(--faint)" },
   { id: "draft", label: "In proof", hue: "var(--h2)" },
   { id: "approved", label: "Approved", hue: "var(--h3)" },
   { id: "design", label: "In design", hue: "var(--h4)" },
-  { id: "exported", label: "Exported", hue: "var(--accent)" },
+  { id: "exported", label: "Exported", hue: "var(--xp)" },
 ];
-export const stagePill = p => `<span class="pill st-${esc(p.stage)}"><i></i>${esc(p.stageLabel)}</span>`;
 
 export const KIND_ICON = { sheet: "file-text", deck: "presentation", social: "cards", email: "envelope", blog: "article", illustration: "paint-brush", web: "globe", motion: "film-strip" };
 export const fileIcon = rel => /\.(png|jpe?g|webp|gif|svg)$/i.test(rel) ? "image" : /\.pdf$/i.test(rel) ? "file-text" : /\.pptx$/i.test(rel) ? "presentation" : /\.html?$/i.test(rel) ? "globe" : /\.md$/i.test(rel) ? "note" : "file";
@@ -48,9 +47,16 @@ export const isImage = rel => /\.(png|jpe?g|webp|gif)$/i.test(rel);
 export function toast(text, kind = "") {
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
-  el.textContent = text;
-  $("#toasts").append(el);
-  setTimeout(() => el.remove(), kind === "error" ? 7000 : 3200);
+  const t = document.createElement("span");
+  t.textContent = text;
+  const x = document.createElement("button");
+  x.className = "tx"; x.title = "Dismiss"; x.innerHTML = icon("x", "sm");
+  x.addEventListener("click", () => el.remove());
+  el.append(t, x);
+  const box = $("#toasts");
+  while (box.children.length > 2) box.firstElementChild.remove();
+  box.append(el);
+  setTimeout(() => el.remove(), kind === "error" ? 8000 : 2600);
 }
 
 export function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }

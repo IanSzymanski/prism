@@ -92,8 +92,23 @@ async function drag(target, fromSel, toSel, where = "before") {
     await page.click(".card[data-slug=cedar-hollow]");
     await page.waitForSelector(".phead h1");
     assert.match(await page.textContent(".phead h1"), /Cedar Hollow/);
-    assert.equal(await page.locator(".fmt").count(), 3);
+    await page.waitForSelector(".fcard");
+    assert.equal(await page.locator(".fcard").count(), 3);
     await shot("03-piece");
+
+    step("layout fills the window and scrolls");
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1100, 640));
+    await page.waitForTimeout(400);
+    const lay = await page.evaluate(() => {
+      const c = document.querySelector(".content");
+      c.scrollTop = 300;
+      return { shell: document.querySelector(".shell").getBoundingClientRect().height, win: innerHeight, page: document.documentElement.scrollHeight, overflow: c.scrollHeight - c.clientHeight, scrolled: c.scrollTop };
+    });
+    assert.equal(Math.round(lay.shell), lay.win, "the app fills the window to the bottom");
+    assert.ok(lay.page <= lay.win, "the page itself never scrolls; its panes do");
+    assert.ok(lay.overflow > 0 && lay.scrolled > 0, "a piece taller than the window scrolls");
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1380, 880));
+    await page.waitForTimeout(300);
     await page.click(".tabs button[data-v=words]");
     await page.waitForSelector(".doc h1");
     await page.waitForSelector("#claude .compose textarea");
@@ -104,44 +119,52 @@ async function drag(target, fromSel, toSel, where = "before") {
     await page.click("[data-act=send]");
     await page.waitForSelector(".msg.assistant", { timeout: 15000 });
     assert.match(await page.textContent(".msg.assistant"), /Got it: Make the headline shorter\./);
-    await page.waitForSelector(".dn", { timeout: 10000 });
+    await page.waitForFunction(() => !document.querySelector(".typing"), null, { timeout: 10000 });
     assert.ok(fs.existsSync(path.join(ws, "cedar-hollow", ".prism", "studio-chat.jsonl")));
 
-    step("design mode: move a block");
-    await page.click(".phead [data-act=design]");
+    step("design mode: move a block (autosaves)");
+    await page.click(".pacts [data-act=design]");
     await page.waitForSelector(".stage iframe", { timeout: 60000 });
     const board = page.frameLocator(".stage iframe");
+    const saved = () => page.waitForFunction(() => { const s = document.querySelector("#d-status"); return s && s.className === "saved"; }, null, { timeout: 90000 });
     await board.locator('[data-block="b03"]').waitFor({ timeout: 60000 });
-    await page.waitForSelector(".ol");
-    await page.click("#d-tabs button[data-v=sheet]");
-    await page.waitForFunction(() => document.querySelector("#d-tabs button.on").dataset.v === "sheet" && /no changes/.test(document.querySelector("#d-status").textContent), null, { timeout: 60000 });
-    await board.locator('[data-block="b03"]').waitFor({ timeout: 60000 });
+    assert.equal(await page.getAttribute("#d-tabs button.on", "data-v"), "sheet", "design mode opens on the sheet");
+    await saved();
     await shot("05-design");
-    const before = fs.readFileSync(path.join(ws, "cedar-hollow", "formats", "sheet.md"), "utf8");
+    const sheetFile = path.join(ws, "cedar-hollow", "formats", "sheet.md"), contentFile = path.join(ws, "cedar-hollow", "content.md");
+    const before = fs.readFileSync(sheetFile, "utf8");
     await board.locator('[data-block="b03"]').click({ position: { x: 20, y: 10 } });
     await page.waitForSelector(".insp [data-d=down]");
     await page.click(".insp [data-d=down]");
-    await page.click(".insp [data-d=down]");
-    assert.match(await page.textContent("#d-status"), /unsaved/);
-    await page.click("#d-save");
-    await page.waitForSelector(".rep.applied", { timeout: 60000 });
-    assert.match(await page.textContent(".report"), /MOVED/);
-    assert.notEqual(fs.readFileSync(path.join(ws, "cedar-hollow", "formats", "sheet.md"), "utf8"), before);
+    await page.waitForFunction(() => /Saved · moved/.test(document.querySelector("#d-status").textContent), null, { timeout: 90000 });
+    assert.notEqual(fs.readFileSync(sheetFile, "utf8"), before, "the move is in the format file");
     await shot("06-design-saved");
 
-    step("design mode: retype words");
+    step("design mode: retype words (into the layout and the approved words)");
     await board.locator('[data-block="b02"] p').first().dblclick();
     await page.keyboard.press("End");
-    await page.keyboard.type(" Plus one new sentence.");
+    await page.keyboard.type(" Every county now has a supervisor on call.");
     await page.keyboard.press("Enter");
-    await page.click("#d-save");
-    await page.waitForSelector(".rep.claude", { timeout: 60000 });
-    assert.match(await page.textContent(".report"), /EDITED/);
-    await page.click("[data-d=to-claude]");
-    await page.waitForTimeout(800);
+    await page.waitForFunction(() => /words updated everywhere/.test(document.querySelector("#d-status").textContent), null, { timeout: 90000 });
+    assert.match(fs.readFileSync(sheetFile, "utf8"), /between visits\. Every county now has a supervisor on call\./);
+    assert.match(fs.readFileSync(contentFile, "utf8"), /Every county now has a supervisor on call\./, "the approved words carry the edit too");
+    { const c = fs.readFileSync(contentFile, "utf8"); assert.match(c, /^version: 3$/m, "a change to approved words is a new version"); assert.match(c, /v3 · design: .*supervisor on call/, "and it is recorded as a design-mode change"); }
+    assert.match(await board.locator('[data-block="b02"]').textContent(), /supervisor on call/, "the edit stays on the board");
     await shot("07-design-edited");
 
-    step("design mode: drag a block on the board");
+    step("design mode: a brand style, then undo it");
+    await board.locator('[data-block="b14"]').click({ position: { x: 30, y: 20 } });
+    await page.waitForSelector('#d-vars [data-k="size"][data-v="small"]', { timeout: 20000 });
+    await page.click('#d-vars [data-k="size"][data-v="small"]');
+    await page.waitForSelector('#d-vars [data-k="size"][data-v="small"].on', { timeout: 60000 });
+    assert.match(fs.readFileSync(sheetFile, "utf8"), /::: \{\.cta-card \.small\}/);
+    await page.click("[data-d=undo]");
+    await page.waitForFunction(f => true, null);
+    await page.waitForFunction(() => /Undone|All changes saved/.test(document.querySelector("#d-status").textContent), null, { timeout: 60000 });
+    assert.doesNotMatch(fs.readFileSync(sheetFile, "utf8"), /\.cta-card \.small/, "undo puts the style back");
+
+    step("design mode: drag a block on the board and in Layers");
+    await page.keyboard.press("Escape");
     const blocks = async () => board.locator("[data-wire-root] > [data-block]").evaluateAll(els => els.map(e => e.getAttribute("data-block")));
     const order = await blocks();
     const from = order.find(id => /^b\d\d$/.test(id) && id !== order[order.length - 1]);
@@ -149,26 +172,87 @@ async function drag(target, fromSel, toSel, where = "before") {
     const frame = page.frames().find(f => f.url() === "about:srcdoc");
     await drag(frame, `[data-block="${from}"]`, `[data-block="${last}"]`, "before");
     let after = await blocks();
-    assert.equal(after[after.length - 2], from, "dragging on the board puts the block where it was dropped");
+    // A heading carries its section, so the moved group is the block and what follows it, landing just before the target.
+    const group = after.slice(after.indexOf(from), after.indexOf(last));
+    assert.ok(group.length >= 1 && after.indexOf(from) > order.indexOf(from), "dragging on the board moves the block down to where it was dropped");
+    assert.deepEqual(group, order.slice(order.indexOf(from), order.indexOf(from) + group.length), "a section heading brings its blocks with it, in order");
     await page.click("[data-d=undo]");
-    assert.deepEqual(await blocks(), order, "undo puts it back");
-    await drag(page, `.ol[data-ol="${from}"]`, `.ol[data-ol="${last}"]`, "after");
+    assert.deepEqual(await blocks(), order, "undo puts it back before it saves");
+    await drag(page, `#d-layers .ol[data-ol="${from}"]`, `#d-layers .ol[data-ol="${last}"]`, "after");
     after = await blocks();
-    assert.notDeepEqual(after, order, "dragging in the outline reorders blocks");
+    assert.notDeepEqual(after, order, "dragging in Layers reorders blocks");
     await page.click("[data-d=undo]");
     assert.deepEqual(await blocks(), order);
-    await page.click("[data-d=discard]");
 
-    step("back and build");
+    step("design mode: the real file beside the layout");
+    await page.click('#d-mode [data-v="split"]');
+    await page.waitForSelector(".pdfpage canvas", { timeout: 120000 });
+    await page.waitForFunction(() => document.querySelectorAll(".pdfpage canvas").length >= 2, null, { timeout: 30000 });
+    await page.waitForFunction(() => { const f = document.querySelector(".stage iframe"); return f && f.contentDocument.querySelector("[data-studio-break]"); }, null, { timeout: 30000 });
+    assert.equal(await board.locator("[data-studio-break]").first().getAttribute("data-studio-break"), "2", "the block that starts page 2 is marked on the layout");
+    await board.locator('[data-block="b02"]').click({ position: { x: 20, y: 10 } });
+    await page.waitForSelector(".pdfpage .pdfhl", { timeout: 15000 });
+    await shot("08-split");
+
+    step("back and export");
     await page.click("[data-d=back]");
     await page.waitForSelector(".phead h1");
+    const dest = path.join(tmp(), "Export");
+    await page.evaluate(() => { window.__tasks = []; window.studio.on("task", t => window.__tasks.push(t)); });
+    await page.evaluate(([d]) => window.studio.call("export:run", "cedar-hollow", ["sheet"], d, { print: true }), [dest]);
+    await page.waitForSelector(".task.ok, .task.bad", { timeout: 300000 });
+    if (await page.locator(".task.bad").count()) {
+      const why = await page.evaluate(() => window.__tasks.filter(t => t.result || t.error).map(t => t.error || (t.result.results || []).map(r => `${r.name} ${r.step}\n${String(r.log || "").slice(-3000)}`).join("\n")).join("\n"));
+      assert.fail("the export finishes:\n" + why);
+    }
+    assert.ok(fs.readdirSync(dest).some(f => /^cedar-hollow-sheet-v3\.pdf$/.test(f)), "the sheet is in the chosen folder, tagged with the words' new version: " + fs.readdirSync(dest).join(", "));
+    assert.ok(fs.readdirSync(dest).some(f => /-print\.pdf$/.test(f)), "with its print copy");
     await page.click(".tabs button[data-v=formats]");
-    await page.locator(".fmt", { hasText: "Sheet" }).locator("[data-act=build]").click();
-    await page.waitForSelector(".task.ok", { timeout: 300000 });
-    await page.waitForSelector(".fmt .out", { timeout: 20000 });
-    assert.ok(fs.readdirSync(path.join(ws, "cedar-hollow", "out")).some(f => /^cedar-hollow-sheet-v2\.pdf$/.test(f)));
-    await page.waitForSelector("img.prev", { timeout: 20000 });
-    await shot("08-built");
+    await page.waitForSelector(".fcard .out", { timeout: 20000 });
+    await shot("09-exported");
+
+    step("export for a printer, with a hand-off package");
+    const press = path.join(tmp(), "Press");
+    await page.evaluate(([d]) => window.studio.call("export:run", "cedar-hollow", ["sheet"], d, { marks: true, handoff: true }), [press]);
+    await page.waitForFunction(() => document.querySelectorAll(".task.ok, .task.bad").length >= 2, null, { timeout: 300000 });
+    assert.equal(await page.locator(".task.bad").count(), 0, "the press export finishes: " + (await page.locator(".task").last().textContent()));
+    const got = fs.readdirSync(press);
+    assert.ok(got.some(f => /^cedar-hollow-sheet-v3-press\.pdf$/.test(f)), "a press PDF with crop marks: " + got.join(", "));
+    assert.ok(fs.existsSync(path.join(press, "Hand-off package", "Spec sheet.pdf")), "the hand-off package has a spec sheet");
+    assert.ok(fs.readdirSync(path.join(press, "Hand-off package")).some(f => /^Words v3\.txt$/.test(f)), "and the words as text");
+
+    step("history");
+    await page.click(".tabs button[data-v=history]");
+    await page.waitForSelector(".ver");
+    assert.ok(await page.locator(".ver").count() >= 3);
+
+    step("comments: leave one on a paragraph, then reply");
+    await page.click(".tabs button[data-v=words]");
+    await page.waitForSelector(".doc.words .para .pcom", { state: "attached" });
+    await page.locator(".doc.words .para .pcom").nth(2).click({ force: true });
+    await page.keyboard.type("Can this be shorter?");
+    await page.click(".ccomp [data-cm=post]");
+    await page.waitForFunction(() => /Can this be shorter\?/.test((document.querySelector(".cthread") || {}).textContent || ""), null, { timeout: 15000 });
+    assert.equal(await page.locator(".ccomp").count(), 0, "the composer closes once the comment is saved");
+    await page.click(".cthread [data-cm=reply]");
+    await page.keyboard.type("Trimmed it.");
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
+    await page.waitForFunction(() => document.querySelectorAll(".cthread .cmsg").length === 2, null, { timeout: 15000 });
+    await page.click(".cthread [data-cm=resolve]");
+    await page.waitForFunction(() => !document.querySelector(".cthread"), null, { timeout: 15000 });
+    await page.click("[data-act=toggle-resolved]");
+    await page.waitForSelector(".cthread.resolved");
+
+    step("proofing: keep a flagged sentence");
+    await page.click("[data-act=back]");
+    await page.click(".card[data-slug=harbor-point-draft]");
+    await page.click(".tabs button[data-v=words]");
+    await page.waitForSelector("[data-act=flag-keep]");
+    const checksBefore = (fs.readFileSync(path.join(ws, "harbor-point-draft", "content.md"), "utf8").match(/CHECK:/g) || []).length;
+    await page.click("[data-act=flag-keep]");
+    await page.waitForFunction(n => document.querySelectorAll("[data-act=flag-keep]").length === n - 1, checksBefore, { timeout: 15000 });
+    assert.equal((fs.readFileSync(path.join(ws, "harbor-point-draft", "content.md"), "utf8").match(/CHECK:/g) || []).length, checksBefore - 1);
+    assert.match(fs.readFileSync(path.join(ws, "harbor-point-draft", "content.md"), "utf8"), /Staff call it the best tool the agency has ever bought\./, "kept sentence stays");
 
     step("new piece");
     await page.click(".top [data-act=new-piece]");
@@ -176,11 +260,12 @@ async function drag(target, fromSel, toSel, where = "before") {
     await page.click('#np-type .opt[data-v="Newsletter"]');
     await page.click('.opt[data-out="html-email"]');
     await page.fill("#np-notes", "Three updates for partners: the new office, the summit date, and the referral portal.");
-    await shot("09-new-piece");
+    await shot("10-new-piece");
+    await page.uncheck("#np-go");
     await page.click("#np-create");
     await page.waitForSelector(".phead h1:has-text('Riverside partner newsletter')");
     assert.ok(fs.existsSync(path.join(ws, "riverside-partner-newsletter", "source", "pasted-1.md")));
-    assert.match(await page.textContent(".next"), /hasn't drafted/);
+    assert.match(await page.textContent(".nextline"), /Nothing drafted yet/);
 
     step("collections");
     await page.click("[data-act=filter][data-type=all]");
@@ -205,7 +290,10 @@ async function drag(target, fromSel, toSel, where = "before") {
 
     step("settings");
     await page.click("[data-act=settings]");
-    await page.waitForSelector(".chk", { timeout: 20000 });
+    await page.waitForSelector(".stabs");
+    await page.click('.stabs [data-st="advanced"]');
+    await page.waitForSelector('[data-sp="advanced"] .chk', { timeout: 20000 });
+    assert.equal(await page.locator('[data-sp="general"]').isVisible(), false, "only the open tab shows");
     await shot("11-settings");
     await page.keyboard.press("Escape");
 
@@ -216,7 +304,7 @@ async function drag(target, fromSel, toSel, where = "before") {
     await page.waitForSelector(".phead h1");
     await page.waitForTimeout(400);
     await shot("12-dark-piece");
-    await page.click(".phead [data-act=design]");
+    await page.click(".pacts [data-act=design]");
     await page.frameLocator(".stage iframe").locator("[data-wire-root]").waitFor({ timeout: 60000 });
     await page.waitForTimeout(400);
     await shot("13-dark-design");
