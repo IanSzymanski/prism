@@ -226,6 +226,23 @@ async function drag(target, fromSel, toSel, where = "before") {
     await page.waitForSelector(".ver");
     assert.ok(await page.locator(".ver").count() >= 3);
 
+    step("comments: leave one on a paragraph, then reply");
+    await page.click(".tabs button[data-v=words]");
+    await page.waitForSelector(".doc.words .para .pcom", { state: "attached" });
+    await page.locator(".doc.words .para .pcom").nth(2).click({ force: true });
+    await page.keyboard.type("Can this be shorter?");
+    await page.click(".ccomp [data-cm=post]");
+    await page.waitForFunction(() => /Can this be shorter\?/.test((document.querySelector(".cthread") || {}).textContent || ""), null, { timeout: 15000 });
+    assert.equal(await page.locator(".ccomp").count(), 0, "the composer closes once the comment is saved");
+    await page.click(".cthread [data-cm=reply]");
+    await page.keyboard.type("Trimmed it.");
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
+    await page.waitForFunction(() => document.querySelectorAll(".cthread .cmsg").length === 2, null, { timeout: 15000 });
+    await page.click(".cthread [data-cm=resolve]");
+    await page.waitForFunction(() => !document.querySelector(".cthread"), null, { timeout: 15000 });
+    await page.click("[data-act=toggle-resolved]");
+    await page.waitForSelector(".cthread.resolved");
+
     step("proofing: keep a flagged sentence");
     await page.click("[data-act=back]");
     await page.click(".card[data-slug=harbor-point-draft]");

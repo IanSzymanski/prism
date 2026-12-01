@@ -550,6 +550,7 @@ async function commentAction(b) {
       const text = $("textarea", comp).value;
       if (comp.dataset.reply) await call("comments:reply", S.slug, comp.dataset.reply, text);
       else await call("comments:add", S.slug, JSON.parse(host.dataset.ctarget), text);
+      comp.remove(); // saved: the composer closes, and the thread shows the new comment
       return afterComment();
     }
     case "resolve": await call("comments:resolve", S.slug, id, !th.classList.contains("resolved")); return afterComment();
