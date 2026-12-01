@@ -86,8 +86,8 @@ let input = ""; process.stdin.on("data", d => input += d); process.stdin.on("end
   const fs = require("fs");
   const path = require("path");
   const files = ["cedar-hollow/content.md", ...fs.readdirSync("cedar-hollow/formats").filter(f => f.endsWith(".md")).map(f => path.join("cedar-hollow/formats", f))];
-  for (const f of files) { try { fs.writeFileSync(f, fs.readFileSync(f, "utf8").split("got its *afternoons* back").join("won back its *afternoons*").split("got its afternoons back").join("won back its afternoons")); } catch {} }
-  out({ type: "assistant", message: { content: [{ type: "text", text: "Done. The headline is now \\"How Cedar Hollow won back its afternoons\\" in content.md and in the sheet, deck and carousel. The boards are rebuilt, so design mode shows the new headline. Say done when the layouts look right and I'll build the files." }] } });
+  for (const f of files) { try { fs.writeFileSync(f, fs.readFileSync(f, "utf8").split("How *Cedar Hollow* got its afternoons back").join("Afternoons back at *Cedar Hollow*").split("How Cedar Hollow got its *afternoons* back").join("*Afternoons* back at Cedar Hollow")); } catch {} }
+  out({ type: "assistant", message: { content: [{ type: "text", text: "Done. The headline now reads \\u201cAfternoons back at Cedar Hollow\\u201d: five words instead of seven, about a quarter shorter. It is updated on the sheet, the deck and the carousel. Have a look in design mode, and say done when it looks right so I can make the final files." }] } });
   out({ type: "result", is_error: false, session_id: "tour", total_cost_usd: 0.11 });
 });`);
   fs.chmodSync(bin, 0o755);
@@ -165,7 +165,7 @@ async function launch(env) {
     await page.fill("#say", "Make the headline shorter.");
     await page.click("[data-act=send]");
     await page.waitForSelector(".changes", { timeout: 20000 });
-    await page.waitForFunction(() => /won back/.test(document.querySelector(".phead h1").textContent), null, { timeout: 15000 });
+    await page.waitForFunction(() => /Afternoons back/.test(document.querySelector(".phead h1").textContent), null, { timeout: 15000 });
     await shot(page, "assistant", "Asking for a change", "Typed a change request in the assistant panel on the right and sent it.");
 
     await page.click("[data-act=back]");
@@ -222,6 +222,9 @@ async function launch(env) {
     await page.click(".tabs button[data-v=history]");
     await page.waitForSelector(".ver");
     await shot(page, "history", "History", "Went back to the piece and opened its History tab.");
+    await page.click(".tabs button[data-v=words]");
+    await page.waitForSelector(".sincebox", { timeout: 15000 });
+    await shot(page, "words-changed", "Approved words, changed later", "Opened the Words tab of the same piece after the design-mode edit above.");
 
     await page.click("[data-act=settings]");
     await page.waitForSelector(".stabs");

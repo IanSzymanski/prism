@@ -136,7 +136,7 @@ async function drag(target, fromSel, toSel, where = "before") {
     await board.locator('[data-block="b03"]').click({ position: { x: 20, y: 10 } });
     await page.waitForSelector(".insp [data-d=down]");
     await page.click(".insp [data-d=down]");
-    await page.waitForFunction(() => /Saved: moved/.test(document.querySelector("#d-status").textContent), null, { timeout: 90000 });
+    await page.waitForFunction(() => /Saved · moved/.test(document.querySelector("#d-status").textContent), null, { timeout: 90000 });
     assert.notEqual(fs.readFileSync(sheetFile, "utf8"), before, "the move is in the format file");
     await shot("06-design-saved");
 
@@ -145,9 +145,10 @@ async function drag(target, fromSel, toSel, where = "before") {
     await page.keyboard.press("End");
     await page.keyboard.type(" Every county now has a supervisor on call.");
     await page.keyboard.press("Enter");
-    await page.waitForFunction(() => /edited the words/.test(document.querySelector("#d-status").textContent), null, { timeout: 90000 });
+    await page.waitForFunction(() => /words updated everywhere/.test(document.querySelector("#d-status").textContent), null, { timeout: 90000 });
     assert.match(fs.readFileSync(sheetFile, "utf8"), /between visits\. Every county now has a supervisor on call\./);
     assert.match(fs.readFileSync(contentFile, "utf8"), /Every county now has a supervisor on call\./, "the approved words carry the edit too");
+    { const c = fs.readFileSync(contentFile, "utf8"); assert.match(c, /^version: 3$/m, "a change to approved words is a new version"); assert.match(c, /v3 · design: .*supervisor on call/, "and it is recorded as a design-mode change"); }
     assert.match(await board.locator('[data-block="b02"]').textContent(), /supervisor on call/, "the edit stays on the board");
     await shot("07-design-edited");
 
@@ -171,7 +172,10 @@ async function drag(target, fromSel, toSel, where = "before") {
     const frame = page.frames().find(f => f.url() === "about:srcdoc");
     await drag(frame, `[data-block="${from}"]`, `[data-block="${last}"]`, "before");
     let after = await blocks();
-    assert.equal(after[after.length - 2], from, "dragging on the board puts the block where it was dropped");
+    // A heading carries its section, so the moved group is the block and what follows it, landing just before the target.
+    const group = after.slice(after.indexOf(from), after.indexOf(last));
+    assert.ok(group.length >= 1 && after.indexOf(from) > order.indexOf(from), "dragging on the board moves the block down to where it was dropped");
+    assert.deepEqual(group, order.slice(order.indexOf(from), order.indexOf(from) + group.length), "a section heading brings its blocks with it, in order");
     await page.click("[data-d=undo]");
     assert.deepEqual(await blocks(), order, "undo puts it back before it saves");
     await drag(page, `#d-layers .ol[data-ol="${from}"]`, `#d-layers .ol[data-ol="${last}"]`, "after");
@@ -189,9 +193,14 @@ async function drag(target, fromSel, toSel, where = "before") {
     await page.click("[data-d=back]");
     await page.waitForSelector(".phead h1");
     const dest = path.join(tmp(), "Export");
+    await page.evaluate(() => { window.__tasks = []; window.studio.on("task", t => window.__tasks.push(t)); });
     await page.evaluate(([d]) => window.studio.call("export:run", "cedar-hollow", ["sheet"], d, { print: true }), [dest]);
-    await page.waitForSelector(".task.ok", { timeout: 300000 });
-    assert.ok(fs.readdirSync(dest).some(f => /^cedar-hollow-sheet-v2\.pdf$/.test(f)), "the sheet is in the chosen folder");
+    await page.waitForSelector(".task.ok, .task.bad", { timeout: 300000 });
+    if (await page.locator(".task.bad").count()) {
+      const why = await page.evaluate(() => window.__tasks.filter(t => t.result || t.error).map(t => t.error || (t.result.results || []).map(r => `${r.name} ${r.step}\n${String(r.log || "").slice(-3000)}`).join("\n")).join("\n"));
+      assert.fail("the export finishes:\n" + why);
+    }
+    assert.ok(fs.readdirSync(dest).some(f => /^cedar-hollow-sheet-v3\.pdf$/.test(f)), "the sheet is in the chosen folder, tagged with the words' new version: " + fs.readdirSync(dest).join(", "));
     assert.ok(fs.readdirSync(dest).some(f => /-print\.pdf$/.test(f)), "with its print copy");
     await page.click(".tabs button[data-v=formats]");
     await page.waitForSelector(".fcard .out", { timeout: 20000 });
@@ -251,7 +260,8 @@ async function drag(target, fromSel, toSel, where = "before") {
     await page.click("[data-act=settings]");
     await page.waitForSelector(".stabs");
     await page.click('.stabs [data-st="advanced"]');
-    await page.waitForSelector(".chk", { timeout: 20000 });
+    await page.waitForSelector('[data-sp="advanced"] .chk', { timeout: 20000 });
+    assert.equal(await page.locator('[data-sp="general"]').isVisible(), false, "only the open tab shows");
     await shot("11-settings");
     await page.keyboard.press("Escape");
 

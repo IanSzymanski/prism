@@ -1,27 +1,30 @@
-// Design mode in Studio: the kit's wireframe board for each format, with layers on the left and the design panel on the
-// right, and the real file in the brand beside it (Split) or on its own (Preview). Click selects, double-click retypes,
-// drag (on the board or in Layers) reorders, Delete removes. Every change saves on its own through the kit's read-back:
-// moves and removals go into the format file, wording into the approved words and every format that carries it, and
-// the preview rebuilds. Undo steps back through each save.
+// Design mode in Studio: each format's layout on a canvas in the brand's own type and colour, with Layers on the left
+// (grouped into sections) and the design panel on the right, and the real built file beside it (Split) or alone
+// (Preview). Click selects, double-click retypes, drag (on the canvas or in Layers) reorders, and a heading carries its
+// section with it. Every change saves on its own through the kit's read-back: moves and removals into the format file,
+// wording into the approved words and every format that carries it, and the preview rebuilds. Undo steps back through
+// each save, and Checks flags layout problems the way a preflight does.
 import { pfile } from "./util.js";
 
 const EDIT_CSS = `
 [data-wire-root]{margin:0 auto}
 .wlayout{display:none !important}
 [data-block],[data-item]{cursor:pointer}
-[data-block]:hover{outline:1px dashed #8d98ff;outline-offset:4px}
+[data-block]:hover{outline:1px solid rgba(59,75,216,.45);outline-offset:4px}
 [data-studio-sel]{outline:2px solid #3b4bd8 !important;outline-offset:4px}
+[data-studio-sec]{outline:1px dashed #3b4bd8 !important;outline-offset:4px}
 [data-studio-drop=before]{box-shadow:0 -4px 0 #3b4bd8 !important}
 [data-studio-drop=after]{box-shadow:0 4px 0 #3b4bd8 !important}
 [data-studio-dragging]{opacity:.35}
-[contenteditable=true]{outline:2px solid #2a9d6f !important;outline-offset:2px;cursor:text;background:#f2fbf6}
+[contenteditable=true]{outline:2px solid #2a9d6f !important;outline-offset:2px;cursor:text;background:rgba(42,157,111,.06)}
 [data-image]{cursor:pointer}
 [data-image]>img[data-studio-photo]{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit}
 [data-studio-has-photo]>span{display:none}
 [data-studio-imgsel]{outline:2px solid #c47512 !important;outline-offset:3px}
+[data-studio-flag]{box-shadow:0 0 0 2px #c47512 !important}
 `;
 const TEXT_SEL = "p,li,td,th,.wh,.wx,.wmeta-t,.wmeta-e,.wmeta-s,[data-url],.wbtn,figcaption,blockquote";
-const STUDIO_ATTRS = ["data-studio-sel", "data-studio-drop", "data-studio-dragging", "data-studio-has-photo", "data-studio-imgsel", "contenteditable", "draggable", "spellcheck"];
+const STUDIO_ATTRS = ["data-studio-kind", "data-studio-sel", "data-studio-sec", "data-studio-drop", "data-studio-dragging", "data-studio-has-photo", "data-studio-imgsel", "data-studio-chart", "data-studio-qr", "data-studio-flag", "contenteditable", "draggable", "spellcheck"];
 const PAGE = { sheet: "Letter · 8.5 × 11 in", brochure: "Letter trifold · 11 × 8.5 in, two sides", "5x7": "Card · 5 × 7 in", deck: "Slides · 16:9", carousel: "Carousel panels", social: "Social posts", stories: "Stories · 9:16", story: "Stories · 9:16", email: "Email header images", "html-email": "Email · 600 px wide", blog: "Blog post", web: "Website page", illustration: "Website illustration" };
 const LAYOUT_ART = {
   standard: '<rect x="4" y="4" width="40" height="9" rx="1.5"/><rect x="4" y="17" width="40" height="3" rx="1"/><rect x="4" y="23" width="34" height="3" rx="1"/><rect x="4" y="29" width="38" height="3" rx="1"/><rect x="4" y="35" width="28" height="3" rx="1"/>',
@@ -42,6 +45,8 @@ function clean(html) {
   return doc.body.innerHTML;
 }
 
+const clip = (s, n) => { s = String(s).replace(/\s+/g, " ").trim(); if (s.length <= n) return s; const cut = s.slice(0, n); return cut.slice(0, Math.max(cut.lastIndexOf(" "), n * 0.6)).replace(/[,.;:\s]+$/, "") + "…"; };
+
 // What a block is, in a designer's words, and its icon.
 function kindOf(el) {
   const id = el.getAttribute("data-block") || "";
@@ -61,7 +66,7 @@ function kindOf(el) {
   if (/qr/.test(t)) return { name: "QR code", icon: "qr-code" };
   if (/callout|band|rail/.test(t)) return { name: "Callout", icon: "note" };
   if (/media|image|gallery|photo/.test(t) || el.querySelector("[data-image]")) return { name: "Image", icon: "image" };
-  if (el.querySelector(".wh")) return { name: "Heading", icon: "text-h" };
+  if (el.querySelector(".wh")) return { name: "Section", icon: "text-h", heading: true };
   return { name: "Text", icon: "text-align-left" };
 }
 
@@ -73,20 +78,21 @@ export async function openDesign(ctx, slug, wanted) {
   const D = {
     name: fmts.some(f => f.name === wanted) ? wanted : (fmts.find(f => f.kind === "sheet") || fmts[0]).name,
     doc: null, root: null, original: "", undo: [], snaps: [], sel: null, imgSel: null, zoom: null, w: 816, h: 1056,
-    busy: false, again: false, timer: null, label: "", dragEl: null, mode: "edit", preview: null, layouts: [], page: null, pending: piece.pending || [],
+    busy: false, again: false, timer: null, label: "", dragEl: null, mode: "edit", preview: null, layouts: [], page: null,
+    pending: piece.pending || [], collapsed: new Set(), qr: {}, version: piece.version,
   };
   const mod = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
   const fmtOf = n => fmts.find(f => f.name === n);
   const app = document.getElementById("app");
   app.innerHTML = `<div class="design">
     <div class="dtool">
-      <button class="btn ghost" data-d="back" title="Back to the piece">${icon("arrow-left")}</button>
+      <button class="btn ghost icon" data-d="back" title="Back to the piece">${icon("arrow-left")}</button>
       <div class="ttl"><b>${esc(piece.title)}</b><span id="d-status" class="saved">${icon("check-circle", "sm")}All changes saved</span></div>
       <div class="seg" id="d-tabs">${fmts.map(f => `<button data-d="fmt" data-v="${esc(f.name)}">${esc(f.label)}</button>`).join("")}</div>
       <div class="spacer"></div>
       <div class="seg" id="d-mode" title="Edit the layout, see the real file beside it, or only the real file"><button data-d="mode" data-v="edit">${icon("layout", "sm")}Edit</button><button data-d="mode" data-v="split">${icon("columns", "sm")}Split</button><button data-d="mode" data-v="preview">${icon("eye", "sm")}Preview</button></div>
-      <button class="btn sm" data-d="zoommenu" id="d-zoom" title="Zoom (⇧1 fits)">100%${icon("caret-down", "sm")}</button>
-      <button class="btn sm icon" data-d="undo" title="Undo (${mod}Z)">${icon("arrow-counter-clockwise", "sm")}</button>
+      <button class="btn sm" data-d="zoommenu" id="d-zoom" title="Zoom (Shift+1 fits)">100%${icon("caret-down", "sm")}</button>
+      <button class="btn sm" data-d="undo" title="Undo the last change (${mod}Z)">${icon("arrow-counter-clockwise", "sm")}Undo</button>
       <button class="btn sm primary" data-d="export" title="Export the finished files">${icon("export", "sm")}Export…</button>
     </div>
     <div class="dwork"><aside class="layers" id="d-layers"></aside><div class="dcenter" id="d-center"><div class="stage" id="d-stage"></div><div class="pvpane" id="d-preview" hidden></div></div><aside class="insp" id="d-insp"></aside></div></div>`;
@@ -105,30 +111,31 @@ export async function openDesign(ctx, slug, wanted) {
   const status = (state, text) => {
     const el = $("#d-status");
     el.className = state;
-    el.innerHTML = `${state === "saving" ? '<span class="spin sm"></span>' : icon(state === "saved" ? "check-circle" : state === "error" ? "warning-circle" : "circle", "sm")}${esc(text)}`;
+    el.title = text;
+    el.innerHTML = `${state === "saving" ? '<span class="spin sm"></span>' : icon(state === "saved" ? "check-circle" : state === "error" ? "warning-circle" : "circle", "sm")}<span class="st">${esc(text)}</span>`;
   };
 
   // ---- loading a board --------------------------------------------------------------------------------------------------
   async function load(name, { keepSel, keepScroll } = {}) {
-    if (D.name !== name) { D.undo = []; D.preview = null; }
+    if (D.name !== name) { D.undo = []; D.preview = null; D.collapsed = new Set(); }
     D.name = name; D.sel = null; D.imgSel = null;
     view.querySelectorAll("#d-tabs button").forEach(b => b.classList.toggle("on", b.dataset.v === name));
     const stage = $("#d-stage");
     const scroll = keepScroll ? [stage.scrollLeft, stage.scrollTop] : null;
-    if (!keepSel) stage.innerHTML = `<div class="loading"><div style="display:grid;gap:10px;justify-items:center"><div class="spin"></div><span>Opening the ${esc(fmtOf(name).label.toLowerCase())}…</span></div></div>`;
+    if (!keepSel && !keepScroll) stage.innerHTML = `<div class="loading"><div style="display:grid;gap:10px;justify-items:center"><div class="spin"></div><span>Opening the ${esc(fmtOf(name).label.toLowerCase())}…</span></div></div>`;
     let board = await call("board:load", slug, name);
     if (!board.exists || board.status !== "fresh") {
       status("saving", board.exists ? "Updating the layout from the latest words" : "Preparing the layout");
       try { await call("board:build", slug, [name]); } catch (e) { stage.innerHTML = `<div class="loading"><div class="banner">${icon("warning")}${esc(e.message)}</div></div>`; return; }
       board = await call("board:load", slug, name);
     }
-    D.w = board.width; D.h = board.height;
+    D.w = board.width; D.h = board.height; D.qr = board.qr || {};
     const frame = document.createElement("iframe");
     // Scripts are allowed only so drag-and-drop events reach Studio's own listeners: the frame inherits the window's
     // Content Security Policy (script-src 'self'), so nothing inline in a board can run, and the board is cleaned first.
     frame.setAttribute("sandbox", "allow-same-origin allow-scripts");
     frame.title = `${fmtOf(name).label} layout`;
-    frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>${board.style}</style><style>${EDIT_CSS}</style></head><body>${clean(board.root)}</body></html>`;
+    frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>${board.style}</style><style>${board.skin || ""}</style><style>${EDIT_CSS}</style></head><body>${clean(board.root)}</body></html>`;
     frame.style.width = D.w + "px"; frame.style.height = D.h + "px";
     const wrap = document.createElement("div"); wrap.className = "frame"; wrap.append(frame);
     const outer = document.createElement("div"); outer.className = "artboard";
@@ -144,6 +151,7 @@ export async function openDesign(ctx, slug, wanted) {
     D.original = serialize();
     wireUp();
     fit();
+    if (D.doc.fonts) D.doc.fonts.ready.then(() => fit(D.zoom));
     if (scroll) { stage.scrollLeft = scroll[0]; stage.scrollTop = scroll[1]; }
     if (keepSel) { const el = D.root.querySelector(`[data-block="${CSS.escape(keepSel)}"]`) || D.root.querySelector(`[data-item="${CSS.escape(keepSel)}"]`); if (el) select(el); }
     if (!D.busy) status("saved", "All changes saved");
@@ -153,7 +161,7 @@ export async function openDesign(ctx, slug, wanted) {
     refreshPreview(false);
   }
 
-  // Display-only touches: real photos in image boxes, frames numbered in reading order. All stripped before saving.
+  // Display-only touches: real photos and QR codes, chart placeholders, numbered frames. All stripped before saving.
   function decorate() {
     D.root.querySelectorAll("[data-image]").forEach(box => {
       const src = box.getAttribute("data-image");
@@ -165,6 +173,22 @@ export async function openDesign(ctx, slug, wanted) {
       img.src = pfile(slug, `formats/${src}`);
       box.setAttribute("data-studio-has-photo", "");
       box.prepend(img);
+    });
+    D.root.querySelectorAll(".wimg:not([data-image])").forEach(box => {
+      const t = box.textContent.trim();
+      const q = /^QR: (https?:\/\/\S+)/.exec(t);
+      if (q && D.qr[q[1]] && !box.querySelector("[data-studio-photo]")) {
+        box.setAttribute("data-studio-qr", "");
+        box.insertAdjacentHTML("beforeend", D.qr[q[1]]);
+        box.lastElementChild.setAttribute("data-studio-photo", "");
+      } else if (/^Chart/i.test(t)) box.setAttribute("data-studio-chart", "");
+    });
+    // What kind of block each one is (stats, steps, checks…), from its label, so the brand skin can draw it the way the
+    // real file does. Studio-only: stripped before the board is saved.
+    D.root.querySelectorAll("[data-block]").forEach(b => {
+      const t = b.querySelector(":scope > [data-wire-tag]");
+      const k = t && /^[a-z-]+/.exec(t.textContent.trim().toLowerCase());
+      if (k) b.setAttribute("data-studio-kind", k[0]);
     });
     let n = 0;
     blocksOf().filter(b => b.classList.contains("wf")).forEach(b => {
@@ -180,6 +204,7 @@ export async function openDesign(ctx, slug, wanted) {
 
   function fit(z) {
     const stage = $("#d-stage");
+    if (!D.frame) return;
     const avail = stage.clientWidth - 80;
     if (z === "fit" || (D.zoom == null && z === undefined)) D.zoom = Math.max(0.2, Math.min(1, avail / D.w));
     else if (typeof z === "number") D.zoom = Math.max(0.2, Math.min(3, z));
@@ -191,24 +216,32 @@ export async function openDesign(ctx, slug, wanted) {
     $("#d-zoom").innerHTML = `${Math.round(D.zoom * 100)}%${icon("caret-down", "sm")}`;
   }
 
-  // ---- the board's own events -------------------------------------------------------------------------------------------
+  // ---- blocks, sections and the board's own events ------------------------------------------------------------------------
   const blocksOf = () => [...D.root.querySelectorAll("[data-block]")].filter(b => !b.parentElement.closest("[data-block]"));
   const parentOk = el => el.parentElement === D.root || el.parentElement.hasAttribute("data-wire-group");
   const locked = el => /^meta\./.test(el.getAttribute("data-block") || "");
-  const nameOf = el => { const c = el.cloneNode(true); c.querySelectorAll("[data-wire-tag],[data-url],[data-studio-photo]").forEach(x => x.remove()); c.querySelectorAll("p,div,li,td,th,br").forEach(x => x.after(" ")); return c.textContent.replace(/\s+/g, " ").trim().slice(0, 80) || kindOf(el).name; };
+  const isHeading = el => el && el.hasAttribute("data-block") && kindOf(el).heading;
+  const nameOf = el => { const c = el.cloneNode(true); c.querySelectorAll("[data-wire-tag],[data-url],[data-studio-photo]").forEach(x => x.remove()); c.querySelectorAll("p,div,li,td,th,br").forEach(x => x.after(" ")); return c.textContent.replace(/\s+/g, " ").trim() || kindOf(el).name; };
+  // A section is a heading and the blocks under it, up to the next heading: what moves when a heading moves.
+  const sibsOf = el => [...el.parentElement.children].filter(c => c.hasAttribute("data-block"));
+  function sectionOf(el) {
+    if (!isHeading(el)) return [el];
+    const sibs = sibsOf(el), out = [el];
+    for (let i = sibs.indexOf(el) + 1; i < sibs.length && !isHeading(sibs[i]) && !locked(sibs[i]); i++) out.push(sibs[i]);
+    return out;
+  }
   function snapshot() { D.undo.push(D.root.innerHTML); if (D.undo.length > 60) D.undo.shift(); }
   function select(el) {
-    D.doc.querySelectorAll("[data-studio-sel]").forEach(e => e.removeAttribute("data-studio-sel"));
-    D.doc.querySelectorAll("[data-studio-imgsel]").forEach(e => e.removeAttribute("data-studio-imgsel"));
+    D.doc.querySelectorAll("[data-studio-sel],[data-studio-sec],[data-studio-imgsel]").forEach(e => { e.removeAttribute("data-studio-sel"); e.removeAttribute("data-studio-sec"); e.removeAttribute("data-studio-imgsel"); });
     D.sel = el || null; D.imgSel = null;
-    if (el) el.setAttribute("data-studio-sel", "");
+    if (el) { el.setAttribute("data-studio-sel", ""); if (isHeading(el)) sectionOf(el).slice(1).forEach(b => b.setAttribute("data-studio-sec", "")); }
     panels();
   }
   function stopEditing() {
     const ed = D.doc && D.doc.querySelector("[contenteditable=true]");
     if (!ed) return;
     ed.removeAttribute("contenteditable"); ed.removeAttribute("spellcheck");
-    if (dirty()) { D.label = `Before editing "${nameOf(ed.closest("[data-block]") || ed).slice(0, 40)}"`; changed(); }
+    if (dirty()) { D.label = `Edited "${clip(nameOf(ed.closest("[data-block]") || ed), 40)}"`; changed(); }
   }
   function edit(t) {
     if (!t || t.closest("[data-wire-tag]")) return;
@@ -220,21 +253,46 @@ export async function openDesign(ctx, slug, wanted) {
     const s = D.doc.getSelection(); s.removeAllRanges(); s.addRange(r);
     status("dirty", "Editing words: Enter or click away to save");
   }
+  // Move a block, or a heading with its whole section, one step up or down past the neighbouring block or section.
   function move(el, dir) {
-    if (!el) return;
-    const sibs = [...el.parentElement.children].filter(c => c.hasAttribute(el.hasAttribute("data-item") ? "data-item" : "data-block"));
-    const i = sibs.indexOf(el), j = i + dir;
-    if (j < 0 || j >= sibs.length || locked(el) || locked(sibs[j])) return;
-    snapshot();
-    dir < 0 ? sibs[j].before(el) : sibs[j].after(el);
-    D.label = `Before moving "${nameOf(el).slice(0, 40)}"`;
+    if (!el || locked(el)) return;
+    if (el.hasAttribute("data-item")) {
+      const sibs = [...el.parentElement.children].filter(c => c.hasAttribute("data-item")), i = sibs.indexOf(el), j = i + dir;
+      if (j < 0 || j >= sibs.length) return;
+      snapshot(); dir < 0 ? sibs[j].before(el) : sibs[j].after(el);
+    } else {
+      const sec = sectionOf(el), sibs = sibsOf(el);
+      const first = sibs.indexOf(sec[0]), last = sibs.indexOf(sec[sec.length - 1]);
+      if (dir < 0) {
+        let j = first - 1;
+        if (j < 0 || locked(sibs[j])) return;
+        if (isHeading(el)) while (j > 0 && !isHeading(sibs[j]) && !locked(sibs[j - 1])) j--;
+        snapshot(); sec.forEach(b => sibs[j].before(b));
+      } else {
+        let j = last + 1;
+        if (j >= sibs.length) return;
+        const target = isHeading(el) && isHeading(sibs[j]) ? sectionOf(sibs[j]) : [sibs[j]];
+        snapshot(); let at = target[target.length - 1]; sec.forEach(b => { at.after(b); at = b; });
+      }
+    }
+    D.label = `Moved "${clip(nameOf(el), 40)}"${isHeading(el) && sectionOf(el).length > 1 ? " and its section" : ""}`;
+    select(el);
     changed();
+  }
+  function dropInto(el, target, where) {
+    const sec = sectionOf(el);
+    if (sec.includes(target)) return false;
+    snapshot();
+    if (where === "before") sec.forEach(b => target.before(b));
+    else { const end = isHeading(el) && isHeading(target) ? sectionOf(target).slice(-1)[0] : target; let at = end; sec.forEach(b => { at.after(b); at = b; }); }
+    D.label = `Moved "${clip(nameOf(el), 40)}"${sec.length > 1 ? " and its section" : ""}`;
+    return true;
   }
   function remove(el) {
     if (!el || locked(el)) { toast("The title, eyebrow and subtitle stay: retype them instead."); return; }
     snapshot();
     const next = el.nextElementSibling;
-    D.label = `Before deleting "${nameOf(el).slice(0, 40)}"`;
+    D.label = `Deleted "${clip(nameOf(el), 40)}"`;
     el.remove();
     select(next && (next.hasAttribute("data-block") || next.hasAttribute("data-item")) ? next : null);
     changed();
@@ -268,14 +326,14 @@ export async function openDesign(ctx, slug, wanted) {
     doc.addEventListener("dragstart", e => {
       const b = e.target.closest && e.target.closest("[data-block][draggable=true]");
       if (!b) return;
-      D.dragEl = b; b.setAttribute("data-studio-dragging", "");
+      D.dragEl = b; sectionOf(b).forEach(x => x.setAttribute("data-studio-dragging", ""));
       e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", b.getAttribute("data-block"));
     });
     doc.addEventListener("dragover", e => {
       if (!D.dragEl) return;
       const t = e.target.closest && e.target.closest("[data-block]");
       doc.querySelectorAll("[data-studio-drop]").forEach(x => x.removeAttribute("data-studio-drop"));
-      if (!t || t === D.dragEl || !parentOk(t) || locked(t)) return;
+      if (!t || sectionOf(D.dragEl).includes(t) || !parentOk(t) || locked(t)) return;
       e.preventDefault();
       const r = t.getBoundingClientRect();
       t.setAttribute("data-studio-drop", e.clientY < r.top + r.height / 2 ? "before" : "after");
@@ -284,14 +342,11 @@ export async function openDesign(ctx, slug, wanted) {
       const t = doc.querySelector("[data-studio-drop]");
       if (!D.dragEl || !t) return;
       e.preventDefault();
-      snapshot();
-      t.getAttribute("data-studio-drop") === "before" ? t.before(D.dragEl) : t.after(D.dragEl);
+      const where = t.getAttribute("data-studio-drop");
       t.removeAttribute("data-studio-drop");
-      D.label = `Before moving "${nameOf(D.dragEl).slice(0, 40)}"`;
-      select(D.dragEl);
-      changed();
+      if (dropInto(D.dragEl, t, where)) { select(D.dragEl); changed(); }
     });
-    doc.addEventListener("dragend", () => { if (D.dragEl) D.dragEl.removeAttribute("data-studio-dragging"); D.dragEl = null; doc.querySelectorAll("[data-studio-drop]").forEach(x => x.removeAttribute("data-studio-drop")); });
+    doc.addEventListener("dragend", () => { doc.querySelectorAll("[data-studio-dragging],[data-studio-drop]").forEach(x => { x.removeAttribute("data-studio-dragging"); x.removeAttribute("data-studio-drop"); }); D.dragEl = null; });
   }
 
   let spaceDown = false;
@@ -302,6 +357,7 @@ export async function openDesign(ctx, slug, wanted) {
       if (e.target.closest("[contenteditable=true]") && (e.key === "Enter" || e.key === "Escape")) { e.preventDefault(); stopEditing(); }
       return;
     }
+    if (document.querySelector(".scrim")) return;
     const k = e.key.toLowerCase(), m = e.metaKey || e.ctrlKey;
     if (e.key === " " && !spaceDown) { e.preventDefault(); spaceDown = true; panMode(true); }
     else if (m && k === "z") { e.preventDefault(); undo(); }
@@ -337,7 +393,7 @@ export async function openDesign(ctx, slug, wanted) {
       D.root.innerHTML = prev;
       D.sel = null;
       blocksOf().forEach(b => { if (parentOk(b) && !locked(b)) b.setAttribute("draggable", "true"); });
-      D.doc.querySelectorAll("[data-studio-sel],[contenteditable]").forEach(e => { e.removeAttribute("data-studio-sel"); e.removeAttribute("contenteditable"); });
+      D.doc.querySelectorAll("[data-studio-sel],[data-studio-sec],[contenteditable]").forEach(e => { e.removeAttribute("data-studio-sel"); e.removeAttribute("data-studio-sec"); e.removeAttribute("contenteditable"); });
       decorate(); fit(D.zoom); panels();
       status(dirty() ? "dirty" : "saved", dirty() ? "Saving soon…" : "All changes saved");
       if (dirty()) D.timer = setTimeout(save, 700);
@@ -350,7 +406,7 @@ export async function openDesign(ctx, slug, wanted) {
     D.undo = [];
     await load(D.name, { keepScroll: true });
     refreshPreview(true);
-    toast("Undone");
+    status("saved", "Undone");
   }
 
   // ---- saving -----------------------------------------------------------------------------------------------------------
@@ -361,15 +417,19 @@ export async function openDesign(ctx, slug, wanted) {
     D.busy = true; status("saving", "Saving…");
     const keepSel = D.sel ? (D.sel.getAttribute("data-block") || D.sel.getAttribute("data-item")) : null;
     try {
-      const r = await call("board:save", slug, D.name, serialize(), { ...opts, label: D.label || `Before design edits to the ${fmtOf(D.name).label.toLowerCase()}` });
+      const r = await call("board:save", slug, D.name, serialize(), { ...opts, label: D.label || `Changed the ${fmtOf(D.name).label.toLowerCase()} layout` });
       if (r.code === 0) {
         D.snaps.push(r.snapshot);
         D.undo = [];
         const s = r.summary || {};
-        const bits = [s.moved && `moved ${s.moved === 1 ? "a block" : s.moved + " blocks"}`, s.removed && `deleted ${s.removed === 1 ? "a block" : s.removed + " blocks"}`, s.edited && `edited ${s.edited === 1 ? "the words" : s.edited + " passages"} everywhere they appear`].filter(Boolean);
+        const bits = [s.moved && `moved ${s.moved === 1 ? "a block" : s.moved + " blocks"}`, s.removed && `deleted ${s.removed === 1 ? "a block" : s.removed + " blocks"}`, s.edited && `words updated everywhere`].filter(Boolean);
         D.pending = (await call("board:pending", slug)) || [];
+        const p = await call("piece:get", slug).catch(() => null);
+        const bumped = p && p.version !== D.version;
+        if (p) D.version = p.version;
         await load(D.name, { keepSel, keepScroll: true });
-        status("saved", bits.length ? `Saved: ${bits.join(", ")}` : "All changes saved");
+        status("saved", bits.length ? `Saved · ${bits.join(", ")}${bumped ? ` · now v${D.version}` : ""}` : "All changes saved");
+        if (bumped) toast(`The approved words changed, so they're now v${D.version}. The piece shows what changed since approval.`);
         if (s.pending) toast(`${s.pending === 1 ? "An edit with a number" : s.pending + " edits with numbers"} will go through Prism's number check: see the panel on the right.`);
         if (s.added || s.links || s.styling) toast("Some changes need Prism: added blocks, link addresses and styling are done by the assistant.");
       } else {
@@ -385,17 +445,17 @@ export async function openDesign(ctx, slug, wanted) {
   // ---- preview of the real file -------------------------------------------------------------------------------------------
   async function refreshPreview(build) {
     const info = await call("preview:get", slug, D.name).catch(() => null);
-    D.preview = info;
-    if (info && !info.fresh && !info.building && D.mode !== "edit") build = true;
+    D.preview = { ...(D.preview && D.preview.warnings ? { warnings: D.preview.warnings, pages: D.preview.pages } : {}), ...(info || {}) };
+    if (info && !info.fresh && !info.building) build = true;
     if (build && info && fmtOf(D.name).kind !== "deck") call("preview:build", slug, D.name);
     renderPreview();
   }
   D.onPreview = ev => {
     if (ev.slug !== slug || ev.name !== D.name) return;
     if (ev.state === "building") { D.preview = { ...(D.preview || {}), building: true }; renderPreview(); return; }
-    if (!ev.ok) { D.preview = { ...(D.preview || {}), building: false, error: ev.error || ev.reason }; renderPreview(); return; }
-    D.preview = { kind: ev.kind, files: ev.files, fresh: true, building: false, at: ev.at };
-    renderPreview();
+    if (!ev.ok) { D.preview = { ...(D.preview || {}), building: false, error: ev.error || ev.reason }; renderPreview(); design(); return; }
+    D.preview = { kind: ev.kind, files: ev.files, fresh: true, building: false, at: ev.at, warnings: ev.warnings || [], pages: ev.pages };
+    renderPreview(); design();
   };
   function renderPreview() {
     const pane = $("#d-preview"), center = $("#d-center");
@@ -403,15 +463,32 @@ export async function openDesign(ctx, slug, wanted) {
     center.className = `dcenter ${D.mode}`;
     if (D.mode === "edit") return;
     const p = D.preview || {}, f = fmtOf(D.name);
-    const head = `<div class="pvh"><b>${icon("eye", "sm")}The real ${esc(f.label.toLowerCase())}</b><span>${p.building ? '<span class="spin sm"></span>Updating…' : p.fresh ? "Up to date" : p.files && p.files.length ? "Out of date" : ""}</span><div class="spacer"></div><button class="btn sm ghost" data-d="rebuild-preview" title="Rebuild the preview">${icon("arrows-clockwise", "sm")}</button></div>`;
+    const head = `<div class="pvh"><b>${icon("eye", "sm")}The real ${esc(f.label.toLowerCase())}</b><span>${p.building ? '<span class="spin sm"></span>Updating…' : p.fresh ? `Up to date${p.pages ? ` · ${p.pages} page${p.pages === 1 ? "" : "s"}` : ""}` : p.files && p.files.length ? "Out of date" : ""}</span><div class="spacer"></div><button class="btn sm ghost" data-d="rebuild-preview" title="Rebuild the preview">${icon("arrows-clockwise", "sm")}</button></div>`;
     let body;
-    if (f.kind === "deck") body = `<div class="pvempty">${icon("presentation")}<b>Decks open in PowerPoint or Keynote</b><span>Export the deck to see the real slides.</span><button class="btn sm" data-d="export">${icon("export", "sm")}Export the deck…</button></div>`;
+    if (f.kind === "deck") body = `<div class="pvempty">${icon("presentation")}<b>Decks open in PowerPoint or Keynote</b><span>Export the deck to get the editable slides.</span><button class="btn sm" data-d="export">${icon("export", "sm")}Export the deck…</button></div>`;
     else if (p.error) body = `<div class="pvempty">${icon("warning-circle")}<b>The preview couldn't be built</b><span>${esc(/stray|not in content/i.test(p.error) ? "A number in this layout isn't in the approved words. Ask the assistant to fix it, or undo the last change." : "Something in this layout stopped the build. Undo the last change, or ask the assistant.")}</span></div>`;
     else if (!p.files || !p.files.length) body = `<div class="pvempty">${p.building ? '<div class="spin"></div><b>Building the real file…</b><span>This takes a few seconds the first time.</span>' : `${icon("eye")}<b>No preview yet</b><button class="btn sm" data-d="rebuild-preview">Build the preview</button>`}</div>`;
     else if (/\.pdf$/.test(p.files[0])) body = `<iframe class="pvpdf" src="${pfile(slug, p.files[0])}?v=${Math.round(p.at || Date.now())}#toolbar=0&navpanes=0&view=FitH" title="Preview"></iframe>`;
-    else if (/\.html$/.test(p.files.find(x => /\.html$/.test(x)) || "")) body = `<iframe class="pvhtml" sandbox="" src="${pfile(slug, p.files.find(x => /\.html$/.test(x)))}?v=${Math.round(p.at || Date.now())}" title="Preview"></iframe>`;
+    else if (p.files.some(x => /\.html$/.test(x))) body = `<iframe class="pvhtml" sandbox="" src="${pfile(slug, p.files.find(x => /\.html$/.test(x)))}?v=${Math.round(p.at || Date.now())}" title="Preview"></iframe>`;
     else body = `<div class="pvframes">${p.files.filter(x => /\.png$/.test(x)).map((x, i) => `<figure><img src="${pfile(slug, x)}?v=${Math.round(p.at || Date.now())}" alt=""><figcaption>${i + 1}</figcaption></figure>`).join("")}</div>`;
     pane.innerHTML = head + `<div class="pvbody${p.building && p.files && p.files.length ? " stale" : ""}">${body}</div>`;
+  }
+
+  // ---- checks: what a preflight would flag ----------------------------------------------------------------------------------
+  function checks() {
+    const out = [];
+    if (!D.root) return out;
+    const blocks = blocksOf().filter(b => parentOk(b));
+    blocks.forEach((b, i) => {
+      if (!isHeading(b)) return;
+      const next = blocks[i + 1];
+      if (!next) out.push({ id: b.getAttribute("data-block"), text: `"${clip(nameOf(b), 36)}" is the last thing on the page, with nothing under it.` });
+      else if (isHeading(next)) out.push({ id: b.getAttribute("data-block"), text: `"${clip(nameOf(b), 36)}" has nothing under it before the next heading.` });
+    });
+    const p = D.preview || {};
+    for (const w of p.warnings || []) out.push({ text: w });
+    if (p.error) out.push({ text: "The real file couldn't be built from this layout." });
+    return out;
   }
 
   // ---- layers (left) and design (right) -------------------------------------------------------------------------------
@@ -421,17 +498,25 @@ export async function openDesign(ctx, slug, wanted) {
     if (!el || !D.root) return;
     const blocks = blocksOf();
     const selBlock = D.sel ? D.sel.closest("[data-block]") : null;
-    const row = (b, item) => {
-      const k = kindOf(b), id = b.getAttribute(item ? "data-item" : "data-block");
-      return `<div class="ol${item ? " item" : ""}${b === D.sel ? " on" : ""}${k.locked ? " locked" : ""}" data-ol="${esc(id)}" data-kind="${item ? "item" : "block"}" draggable="${k.locked ? "false" : "true"}" title="${esc(nameOf(b))}"><span class="gr">${icon("dots-six-vertical", "sm")}</span>${icon(k.icon, "sm")}<span class="lb">${esc(k.frame ? b.querySelector(".wfl").textContent : nameOf(b))}</span>${k.locked ? `<span class="lk" title="Locked: retype it instead">${icon("lock-simple", "sm")}</span>` : ""}</div>`;
-    };
-    const items = selBlock ? [...selBlock.querySelectorAll("[data-item]")].filter(x => x.closest("[data-block]") === selBlock) : [];
-    el.innerHTML = `<div class="ph2"><b>Layers</b><span>${blocks.length}</span></div><div class="outline">${blocks.map(b => row(b) + (b === selBlock ? items.map(it => row(it, true)).join("") : "")).join("")}</div>`;
+    let inSection = null;
+    const rows = [];
+    for (const b of blocks) {
+      const k = kindOf(b), id = b.getAttribute("data-block");
+      if (k.heading && parentOk(b)) inSection = id;
+      else if (locked(b) || !parentOk(b)) inSection = null;
+      const child = !k.heading && inSection && parentOk(b);
+      if (child && D.collapsed.has(inSection)) continue;
+      const label = k.frame ? b.querySelector(".wfl").textContent : clip(nameOf(b), 60);
+      rows.push(`<div class="ol${child ? " child" : ""}${k.heading ? " sec" : ""}${b === D.sel ? " on" : ""}${k.locked ? " locked" : ""}" data-ol="${esc(id)}" data-kind="block" draggable="${k.locked ? "false" : "true"}" title="${esc(nameOf(b))}">${k.heading ? `<button class="tw" data-tw="${esc(id)}" title="${D.collapsed.has(id) ? "Show" : "Hide"} the section's blocks">${icon(D.collapsed.has(id) ? "caret-right" : "caret-down", "sm")}</button>` : `<span class="gr">${icon("dots-six-vertical", "sm")}</span>`}${icon(k.icon, "sm")}<span class="lb">${esc(label)}</span>${k.locked ? `<span class="lk" title="Locked: retype it instead">${icon("lock-simple", "sm")}</span>` : ""}</div>`);
+      if (b === selBlock) [...b.querySelectorAll("[data-item]")].filter(x => x.closest("[data-block]") === b).forEach(it => rows.push(`<div class="ol item${it === D.sel ? " on" : ""}" data-ol="${esc(it.getAttribute("data-item"))}" data-kind="item" draggable="true" title="${esc(nameOf(it))}"><span class="gr">${icon("dots-six-vertical", "sm")}</span>${icon("rows", "sm")}<span class="lb">${esc(clip(nameOf(it), 50))}</span></div>`));
+    }
+    el.innerHTML = `<div class="ph2"><b>Layers</b><span>${blocks.length}</span></div><div class="outline">${rows.join("")}</div><p class="small muted lhint">Drag to reorder. A section heading brings its blocks with it.</p>`;
     layerDrag(el);
   }
   function findEl(kind, id) { return D.root.querySelector(kind === "item" ? `[data-item="${CSS.escape(id)}"]` : `[data-block="${CSS.escape(id)}"]`); }
   function layerDrag(el) {
     let dragging = null;
+    el.querySelectorAll("[data-tw]").forEach(t => t.addEventListener("click", e => { e.stopPropagation(); const id = t.dataset.tw; D.collapsed.has(id) ? D.collapsed.delete(id) : D.collapsed.add(id); layers(); }));
     el.querySelectorAll(".ol").forEach(r => {
       r.addEventListener("click", () => { const b = findEl(r.dataset.kind, r.dataset.ol); if (b) { select(b); b.scrollIntoView({ block: "center", behavior: "smooth" }); } });
       r.addEventListener("dragstart", e => { dragging = r; r.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", r.dataset.ol); });
@@ -448,10 +533,11 @@ export async function openDesign(ctx, slug, wanted) {
         e.preventDefault();
         const from = findEl(dragging.dataset.kind, dragging.dataset.ol), to = findEl(r.dataset.kind, r.dataset.ol);
         if (!from || !to || from === to || locked(to)) return;
-        if (from.parentElement !== to.parentElement && !(parentOk(from) && parentOk(to))) { toast("Items move within their own row."); return; }
-        snapshot();
-        r.classList.contains("before") ? to.before(from) : to.after(from);
-        D.label = `Before moving "${nameOf(from).slice(0, 40)}"`;
+        if (from.hasAttribute("data-item")) {
+          if (from.parentElement !== to.parentElement) { toast("Items move within their own row."); return; }
+          snapshot(); r.classList.contains("before") ? to.before(from) : to.after(from);
+          D.label = `Moved "${clip(nameOf(from), 40)}"`;
+        } else if (!dropInto(from, to, r.classList.contains("before") ? "before" : "after")) return;
         select(from);
         changed();
       });
@@ -463,6 +549,8 @@ export async function openDesign(ctx, slug, wanted) {
     if (!el || !D.root) return;
     const f = fmtOf(D.name);
     const pending = (D.pending || []).filter(p => p.format === D.name);
+    const found = checks();
+    const checkBox = `<section><div class="ph2"><b>${icon(found.length ? "warning-circle" : "check-circle", "sm")}Checks</b><span>${found.length ? found.length : "All clear"}</span></div>${found.length ? `<div class="checklist">${found.map(c => `<button class="ck" ${c.id ? `data-d="goto" data-v="${esc(c.id)}"` : "disabled"}>${icon("warning-circle", "sm")}<span>${esc(c.text)}</span></button>`).join("")}</div>` : `<p class="small muted">No empty sections or stranded headings${D.preview && D.preview.fresh ? ", and the real file built cleanly" : ""}.</p>`}</section>`;
     const stopBox = D.stop ? `<section class="warnbox">${icon("warning-circle")}<div><b>${/would be removed/.test(D.stop.text) ? "That would delete most of the layout" : "This layout changed while you were editing"}</b><span>${/would be removed/.test(D.stop.text) ? "Nothing was saved. Delete them anyway, or undo." : "Someone (or the assistant) changed this format. Reload it to carry on from the latest."}</span><div class="row">${/would be removed/.test(D.stop.text) ? `<button class="btn sm dangerfill" data-d="confirm-removals">Delete them</button><button class="btn sm" data-d="undo">Undo</button>` : `<button class="btn sm" data-d="reload">Reload the layout</button>`}</div></div></section>` : "";
     const pend = pending.length ? `<section class="warnbox">${icon("info")}<div><b>${pending.length === 1 ? "An edit with a number" : pending.length + " edits with numbers"} waiting</b><span>Numbers go through Prism's number check against the approved words before they change.</span><div class="row"><button class="btn sm primary" data-d="pending-send">${icon("sparkle", "sm")}Send to Prism</button></div></div></section>` : "";
     if (!D.sel && !D.imgSel) {
@@ -472,18 +560,23 @@ export async function openDesign(ctx, slug, wanted) {
         ${lays.length ? `<div class="field"><span class="lb">Layout</span><div class="lays">${lays.map(l => `<button class="lay${(pg.layout || "standard") === l.id ? " on" : ""}" data-d="layout" data-v="${esc(l.id)}" title="${esc(l.use)}"><svg viewBox="0 0 48 46">${LAYOUT_ART[l.id] || LAYOUT_ART.standard}</svg><span>${esc(l.name)}</span></button>`).join("")}</div><p class="small muted" id="d-laynote">${esc((lays.find(l => l.id === (pg.layout || "standard")) || {}).use || "")}</p></div>` : ""}
         ${f.kind === "sheet" && !/^(brochure|5x7)/.test(D.name) ? `<div class="field"><span class="lb">Title band</span><div class="seg wide">${[["", "Regular"], ["small", "Small"], ["x-small", "Slim"]].map(([v, l]) => `<button data-d="hero" data-v="${v}" class="${(pg.hero || "") === v ? "on" : ""}">${l}</button>`).join("")}</div></div>` : ""}
         <p class="small muted">Select a block on the page or in Layers to change it. Double-click words to retype them.</p></section>
-        <section><div class="ph2"><b>Shortcuts</b></div><div class="keys small"><span>Select</span><kbd>Click</kbd><span>Retype</span><kbd>Double-click</kbd><span>Move</span><kbd>Alt ↑ ↓</kbd><span>Delete</span><kbd>Del</kbd><span>Undo</span><kbd>${mod}Z</kbd><span>Fit</span><kbd>⇧1</kbd><span>Zoom</span><kbd>${mod}+ ${mod}−</kbd><span>Pan</span><kbd>Space drag</kbd></div></section>`;
+        ${checkBox}
+        <section><div class="ph2"><b>Shortcuts</b></div><div class="keys small"><span>Select</span><kbd>Click</kbd><span>Retype</span><kbd>Double-click</kbd><span>Reorder</span><kbd>Drag</kbd><span>Move</span><kbd>Alt+↑ Alt+↓</kbd><span>Delete</span><kbd>Delete</kbd><span>Undo</span><kbd>${mod}Z</kbd><span>Zoom to fit</span><kbd>Shift+1</kbd><span>Zoom</span><kbd>${mod}+ ${mod}−</kbd><span>Pan</span><kbd>Space+drag</kbd></div></section>`;
       return;
     }
     const b = D.sel ? (D.sel.closest("[data-block]") || D.sel) : null;
     const k = D.sel ? kindOf(D.sel) : { name: "Image", icon: "image" };
     const blockId = b ? b.getAttribute("data-block") : null;
     const imgPath = D.imgSel || (b && b.querySelector("[data-image]") ? b.querySelector("[data-image]").getAttribute("data-image") : null);
-    el.innerHTML = stopBox + pend + `<section><div class="ph2"><b>${icon(k.icon, "sm")}${esc(k.name)}</b>${k.locked ? `<span>${icon("lock-simple", "sm")}Locked</span>` : ""}</div>${D.sel ? `<p class="small sel-text">${esc(nameOf(D.sel))}</p>` : ""}</section>
+    const links = b ? [...b.querySelectorAll("a.wlink")].map(a => ({ text: a.textContent.trim(), url: (a.nextElementSibling && a.nextElementSibling.hasAttribute("data-url") ? a.nextElementSibling.textContent : a.getAttribute("href")) || "" })) : [];
+    const sec = D.sel && isHeading(D.sel) ? sectionOf(D.sel).length - 1 : 0;
+    el.innerHTML = stopBox + pend + `<section><div class="ph2"><b>${icon(k.icon, "sm")}${esc(k.name)}</b>${k.locked ? `<span>${icon("lock-simple", "sm")}Locked</span>` : sec ? `<span>${sec} block${sec === 1 ? "" : "s"} in this section</span>` : ""}</div>${D.sel ? `<p class="small sel-text">${esc(clip(nameOf(D.sel), 160))}</p>` : ""}</section>
       <section id="d-vars"></section>
       ${imgPath ? `<section><div class="ph2"><b>Picture</b></div><div class="imgprev"><img src="${pfile(slug, `formats/${imgPath}`)}" alt="" data-fallback-icon="image"></div><button class="btn sm" data-d="replace-image" data-v="${esc(imgPath)}">${icon("swap", "sm")}Replace image…</button></section>` : ""}
-      ${D.sel ? `<section><div class="ph2"><b>Arrange</b></div><div class="row"><button class="btn sm" data-d="up" ${k.locked ? "disabled" : ""}>${icon("arrow-up", "sm")}Up</button><button class="btn sm" data-d="down" ${k.locked ? "disabled" : ""}>${icon("arrow-down", "sm")}Down</button><button class="btn sm" data-d="edit">${icon("pencil-simple", "sm")}Edit words</button>${k.locked ? "" : `<button class="btn sm danger" data-d="delete">${icon("trash", "sm")}Delete</button>`}</div></section>
-      <section><div class="ph2"><b>Ask Prism</b></div><div class="asks">${["Make this shorter", "Turn this into a quote", "Split into a list"].map(a => `<button data-d="ask" data-v="${esc(a)}">${icon("sparkle", "sm")}${esc(a)}</button>`).join("")}</div></section>` : ""}`;
+      ${links.length ? `<section><div class="ph2"><b>Links</b></div>${links.map(l => `<div class="linkrow"><span>${esc(l.text)}</span><code>${esc(l.url)}</code></div>`).join("")}<p class="small muted">To change an address, double-click its link on the page and retype it.</p></section>` : ""}
+      ${D.sel ? `<section><div class="ph2"><b>Arrange</b></div><div class="row"><button class="btn sm" data-d="up" ${k.locked ? "disabled" : ""}>${icon("arrow-up", "sm")}Up</button><button class="btn sm" data-d="down" ${k.locked ? "disabled" : ""}>${icon("arrow-down", "sm")}Down</button><button class="btn sm" data-d="edit">${icon("pencil-simple", "sm")}Edit words</button>${k.locked ? "" : `<button class="btn sm danger" data-d="delete">${icon("trash", "sm")}Delete</button>`}</div>${sec ? `<p class="small muted">Moving this heading moves its whole section.</p>` : ""}</section>
+      <section><div class="ph2"><b>Ask Prism</b></div><div class="asks">${["Make this shorter", "Turn this into a quote", "Split into a list"].map(a => `<button data-d="ask" data-v="${esc(a)}">${icon("sparkle", "sm")}${esc(a)}</button>`).join("")}</div></section>` : ""}
+      ${checkBox}`;
     if (blockId && !locked(b)) {
       const v = await call("board:variants", slug, D.name, blockId).catch(() => null);
       const box = el.querySelector("#d-vars");
@@ -515,7 +608,7 @@ export async function openDesign(ctx, slug, wanted) {
     try {
       if (a === "back") { clearTimeout(D.timer); if (dirty()) await save(); cleanup(); ctx.back(); }
       else if (a === "fmt") { if (b.dataset.v !== D.name) { clearTimeout(D.timer); if (dirty()) await save(); D.stop = null; D.zoom = null; await load(b.dataset.v); } }
-      else if (a === "mode") { D.mode = b.dataset.v; $("#d-zoom").hidden = D.mode === "preview"; view.querySelectorAll("#d-mode button").forEach(x => x.classList.toggle("on", x.dataset.v === D.mode)); renderPreview(); refreshPreview(false); setTimeout(() => fit(D.mode === "edit" ? "fit" : "fit"), 30); }
+      else if (a === "mode") { D.mode = b.dataset.v; $("#d-zoom").hidden = D.mode === "preview"; view.querySelectorAll("#d-mode button").forEach(x => x.classList.toggle("on", x.dataset.v === D.mode)); renderPreview(); refreshPreview(false); setTimeout(() => fit("fit"), 30); }
       else if (a === "zoommenu") zoomMenu(b);
       else if (a === "undo") undo();
       else if (a === "export") { clearTimeout(D.timer); if (dirty()) await save(); ctx.exportDialog(slug, D.name); }
@@ -525,6 +618,7 @@ export async function openDesign(ctx, slug, wanted) {
       else if (a === "down") move(D.sel, 1);
       else if (a === "delete") remove(D.sel);
       else if (a === "edit") edit(D.sel.querySelector(TEXT_SEL) || D.sel);
+      else if (a === "goto") { const el = findEl("block", b.dataset.v); if (el) { select(el); el.scrollIntoView({ block: "center", behavior: "smooth" }); el.setAttribute("data-studio-flag", ""); setTimeout(() => el.removeAttribute("data-studio-flag"), 1600); } }
       else if (a === "variant") { const id = (D.sel.closest("[data-block]") || D.sel).getAttribute("data-block"); await formatChange(call("board:variant", slug, D.name, id, b.dataset.k, b.dataset.v), "Style changed"); }
       else if (a === "hero") await formatChange(call("board:front", slug, D.name, "hero", b.dataset.v), "Title band changed");
       else if (a === "layout") {
@@ -537,7 +631,7 @@ export async function openDesign(ctx, slug, wanted) {
       }
       else if (a === "ask-layout") ctx.say(`Rearrange the ${D.name} in the ${b.dataset.v} layout.`);
       else if (a === "replace-image") { const r = await formatChange(call("board:image", slug, D.name, b.dataset.v), "Image replaced"); if (r && r.canceled) status("saved", "All changes saved"); }
-      else if (a === "ask") { const what = nameOf(D.sel).slice(0, 80); ctx.say(`In the ${D.name} layout, the block that starts "${what}": ${b.dataset.v.toLowerCase()}.`); toast("Sent to the assistant. The layout refreshes when it's done."); }
+      else if (a === "ask") { const what = clip(nameOf(D.sel), 80); ctx.say(`In the ${D.name} layout, the block that starts "${what}": ${b.dataset.v.toLowerCase()}.`); toast("Sent to the assistant. The layout refreshes when it's done."); }
       else if (a === "pending-send") { const list = (D.pending || []).filter(p => p.format === D.name); ctx.say(`Design-mode edits in Prism Studio that change numbers, for the number check and the approved words:\n${list.map(p => `- ${p.format} ${p.block}: "${p.was}" → "${p.now}"`).join("\n")}`); await call("board:pendingClear", slug, D.name); D.pending = await call("board:pending", slug); design(); toast("Sent to the assistant"); }
       else if (a === "rebuild-preview") { call("preview:build", slug, D.name); }
     } catch (err) { toast(err.message, "error"); }
@@ -545,7 +639,7 @@ export async function openDesign(ctx, slug, wanted) {
   function zoomMenu(btn) {
     document.querySelectorAll(".ctx").forEach(m => m.remove());
     const m = document.createElement("div"); m.className = "ctx";
-    const items = [["fit", "Zoom to fit", "⇧1"], [0.5, "50%", ""], [0.75, "75%", ""], [1, "100%", `${mod}0`], [1.5, "150%", ""], [2, "200%", ""]];
+    const items = [["fit", "Zoom to fit", "Shift+1"], [0.5, "50%", ""], [0.75, "75%", ""], [1, "100%", `${mod}0`], [1.5, "150%", ""], [2, "200%", ""]];
     m.innerHTML = items.map(([v, l, k], i) => `<button data-z="${i}"><span>${l}</span>${k ? `<kbd>${k}</kbd>` : ""}</button>`).join("");
     document.body.append(m);
     const r = btn.getBoundingClientRect();

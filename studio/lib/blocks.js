@@ -6,7 +6,7 @@ const W = require("./workspace");
 const VARIANTS = {
   "cta-card": [
     { key: "style", label: "Style", options: [["", "Full width"], ["centered", "Centered"], ["plain", "Plain"]] },
-    { key: "size", label: "Size", options: [["", "Regular"], ["small", "Small"], ["x-small", "Slim band"]] },
+    { key: "size", label: "Size", options: [["", "Regular"], ["small", "Small"], ["x-small", "Slim"]] },
   ],
   features: [{ key: "columns", label: "Columns", options: [["", "2"], ["three", "3"], ["four", "4"]] }],
   qr: [{ key: "size", label: "Size", options: [["small", "Small"], ["", "Regular"], ["large", "Large"]] }],
@@ -101,4 +101,21 @@ function setLayout(text, layout, { images = [] } = {}) {
   return { needs: layout === "sidebar" ? "a rail of figures beside the story" : "its own arrangement of the page", text: null };
 }
 
-module.exports = { VARIANTS, fence, variantsFor, applyVariant, frontSet, replaceBlock, setLayout };
+// A revision of the approved words: the version goes up and the change is recorded in content.md's changes list, the
+// way Prism records its own revisions, so every format shows it was built from older words.
+function recordChange(text, note) {
+  const { data } = W.frontMatter(text);
+  const v = (+String(data.version || "0").replace(/^v/i, "") || 0) + 1;
+  let t = frontSet(text, "version", v);
+  const line = `  - ${JSON.stringify(`v${v} · design: ${note}`)}`;
+  const m = /^(\uFEFF?---\r?\n)([\s\S]*?)(\r?\n---[ \t]*(\r?\n|$))/.exec(t);
+  if (!m) return { text: t, version: v };
+  const lines = m[2].split(/\r?\n/);
+  const i = lines.findIndex(l => /^changes:/.test(l));
+  if (i < 0) lines.push("changes:", line);
+  else { let j = i + 1; while (j < lines.length && /^\s+-/.test(lines[j])) j++; lines.splice(j, 0, line); }
+  t = m[1] + lines.join("\n") + m[3] + t.slice(m[0].length);
+  return { text: t, version: v };
+}
+
+module.exports = { VARIANTS, fence, variantsFor, applyVariant, frontSet, replaceBlock, setLayout, recordChange };

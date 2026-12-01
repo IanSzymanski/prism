@@ -109,7 +109,8 @@ function formatsOf(dir) {
   return fs.readdirSync(fdir).filter(f => f.endsWith(".md") && !f.startsWith(".")).sort().map(f => {
     const name = f.slice(0, -3), text = read(path.join(fdir, f), "");
     const fm = frontMatter(text).data;
-    return { name, file: `formats/${f}`, kind: formatKind(name, fm), label: formatLabel(name), describe: formatDescribe(name), layout: fm.layout || null, hash: sha(text), mtime: mtime(path.join(fdir, f)) };
+    const thumb = path.join(dir, ".prism", "studio", "thumbs", `${name}.png`);
+    return { name, file: `formats/${f}`, kind: formatKind(name, fm), label: formatLabel(name), describe: formatDescribe(name), layout: fm.layout || null, hash: sha(text), mtime: mtime(path.join(fdir, f)), thumbAt: exists(thumb) ? mtime(thumb) : 0 };
   });
 }
 
@@ -140,14 +141,18 @@ function outputsFor(dir, slug, f, state, version) {
 function thumbOf(dir) {
   const pick = (d, test) => { if (!isDir(d)) return null; const f = fs.readdirSync(d).filter(test).sort()[0]; return f ? path.join(d, f) : null; };
   const out = path.join(dir, "out");
-  let t = pick(out, f => f.endsWith("-preview.png"));
+  // A board picture newer than the last built preview shows the layout as it is now.
+  const board = pick(path.join(dir, ".prism", "studio", "thumbs"), f => /\.png$/i.test(f) && f !== "_board.png");
+  const built = pick(out, f => f.endsWith("-preview.png"));
+  if (board && built && mtime(board) > mtime(built) + 1000) return path.relative(dir, board).split(path.sep).join("/");
+  let t = built;
   if (!t && isDir(out)) for (const sub of fs.readdirSync(out).sort()) {
     const d = path.join(out, sub);
     t = pick(d, f => /-preview\.png$/i.test(f) && !/dark/i.test(f)) || pick(d, f => /\.png$/i.test(f) && !/dark|preview/i.test(f));
     if (t) break;
   }
   if (!t) t = pick(out, f => /\.png$/i.test(f));
-  if (!t) t = pick(path.join(dir, ".prism", "studio", "thumbs"), f => /\.png$/i.test(f));
+  if (!t) t = board;
   if (!t) t = pick(path.join(dir, "images"), f => /\.(jpe?g|png|webp)$/i.test(f));
   return t ? path.relative(dir, t).split(path.sep).join("/") : null;
 }
@@ -180,10 +185,10 @@ function summary(ws, slug, org) {
   else if (!formats.length) stage = "approved";
   else stage = allBuilt ? "exported" : "design";
   const firstHeading = (/^#{1,2}\s+(.+)$/m.exec(body) || [])[1];
-  const title = plain(fm.title) || (brief && brief.title) || plain(formats.length ? frontMatter(read(path.join(dir, formats[0].file), "")).data.title : "") || plain(firstHeading) || slug;
+  const title = (brief && brief.name) || plain(fm.title) || (brief && brief.title) || plain(formats.length ? frontMatter(read(path.join(dir, formats[0].file), "")).data.title : "") || plain(firstHeading) || slug;
   const updated = Math.max(mtime(dir), mtime(path.join(dir, "content.md")), mtime(path.join(dir, "log.md")), mtime(path.join(dir, "out")), ...formats.map(f => f.mtime));
   return {
-    slug, title, subtitle: plain(fm.subtitle) || null, brand: fm.brand || (brief && brief.brand) || null,
+    slug, title, headline: plain(fm.title) || null, subtitle: plain(fm.subtitle) || null, brand: fm.brand || (brief && brief.brand) || null,
     status: fm.status || null, version, figures: fm.figures || null, package: fm.package || null,
     exportsWanted: Array.isArray(fm.exports) ? fm.exports : (brief && brief.outputs) || [],
     stage, stageLabel: STAGE_LABEL[stage], checks, quick: !content && formats.length > 0,
@@ -451,6 +456,18 @@ function duplicatePiece(ws, slug) {
   return to;
 }
 
+// A name for the piece in Studio, kept apart from its headline (which is part of the approved words).
+function renamePiece(ws, slug, name) {
+  const dir = resolvePiece(ws, slug);
+  const f = path.join(dir, ".prism", "studio-brief.json");
+  let b = {};
+  try { b = JSON.parse(read(f, "{}")) || {}; } catch { b = {}; }
+  b.name = String(name || "").trim().slice(0, 120) || undefined;
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, JSON.stringify(b, null, 1) + "\n");
+  return b.name || null;
+}
+
 function createWorkspace(dir) {
   fs.mkdirSync(path.join(dir, ".prism"), { recursive: true });
   if (!exists(orgFile(dir))) writeOrg(dir, { collections: [], pinned: [], archived: [] });
@@ -460,5 +477,5 @@ function createWorkspace(dir) {
 module.exports = {
   frontMatter, formatKind, formatLabel, kebab, isPiece, isWorkspace, readOrg, updateOrg, listPieces, summary, pieceDetail,
   resolvePiece, inside, createPiece, briefPrompt, addFiles, locate, importPath, search, findPrismFolders, createWorkspace,
-  uniqueSlug, boardStatus, duplicatePiece, formatDescribe, STAGES, STAGE_LABEL,
+  uniqueSlug, boardStatus, duplicatePiece, formatDescribe, renamePiece, STAGES, STAGE_LABEL,
 };

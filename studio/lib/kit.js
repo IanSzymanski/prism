@@ -54,6 +54,18 @@ class Kit {
     this.settings = settings;
     this.resourcesPath = resourcesPath;
     this.synced = new Set();
+    this.queues = new Map();
+  }
+  // One build at a time per format of a piece: the kit writes the same intermediate files for a build, a preview and a
+  // print copy of a format, so two at once would trip over each other.
+  serial(dir, name, fn) {
+    const key = `${dir}\u0000${name}`;
+    const prev = this.queues.get(key) || Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    const tail = run.catch(() => {});
+    this.queues.set(key, tail);
+    tail.then(() => { if (this.queues.get(key) === tail) this.queues.delete(key); });
+    return run;
   }
   plugin() {
     const p = pluginDir(this.settings, this.resourcesPath);
@@ -92,7 +104,10 @@ class Kit {
 
   // Build one format the way the produce skill does: build (the kit's number check runs inside it), verify, record the
   // export, and a preview sheet for page formats. Films are made in Claude Motion, not here.
-  async build(ws, slug, name, onLine = () => {}) {
+  build(ws, slug, name, onLine = () => {}) {
+    return this.serial(W.resolvePiece(ws, slug), name, () => this.buildNow(ws, slug, name, onLine));
+  }
+  async buildNow(ws, slug, name, onLine = () => {}) {
     const dir = W.resolvePiece(ws, slug);
     const file = path.join(dir, "formats", `${name}.md`);
     if (!fs.existsSync(file)) throw new Error(`formats/${name}.md doesn't exist`);
@@ -120,7 +135,10 @@ class Kit {
 
   // The real file in the brand, rebuilt after each design edit for the preview beside the board. It goes to the piece's
   // .prism/studio/preview/, never to out/, and records no export: delivered files only come from an export.
-  async preview(ws, slug, name, onLine = () => {}) {
+  preview(ws, slug, name, onLine = () => {}) {
+    return this.serial(W.resolvePiece(ws, slug), name, () => this.previewNow(ws, slug, name, onLine));
+  }
+  async previewNow(ws, slug, name, onLine = () => {}) {
     const dir = W.resolvePiece(ws, slug);
     const file = path.join(dir, "formats", `${name}.md`);
     if (!fs.existsSync(file)) throw new Error(`formats/${name}.md doesn't exist`);
@@ -132,25 +150,36 @@ class Kit {
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     const r = await this.runKit(ws, [kind, `formats/${name}.md`, rel], { cwd: dir, onLine });
     if (r.code !== 0) return { ok: false, kind, error: r.lines.map(l => l.text).filter(t => t.trim()).slice(-6).join("\n") };
+    const warnings = r.lines.map(l => l.text.trim()).filter(t => /warn|overflow|cut off|too long|orphan|widow|low resolution|missing image|doesn't fit|does not fit|empty/i.test(t) && !/^wrote /.test(t)).map(t => t.replace(/^\[\w+\]\s*/, ""));
+    const pages = +((/\((\d+) pages?\)/.exec(r.text) || [])[1] || 0) || null;
     const files = kind === "sheet" ? [rel] : (fs.existsSync(abs) ? fs.readdirSync(abs).filter(f => /\.(png|html)$/i.test(f) && !/preview|-dark\.png$/i.test(f)).sort().map(f => `${rel}/${f}`) : []);
-    return { ok: true, kind, files, at: Date.now() };
+    return { ok: true, kind, files, at: Date.now(), warnings, pages };
   }
 
   // Export: build and verify each chosen format (which records the export, as the produce skill does), add the white
   // print copy of page formats when asked, and copy the finished files into a folder the person chose.
-  async exportTo(ws, slug, names, dest, { print = false } = {}, onLine = () => {}) {
+  async exportTo(ws, slug, names, dest, { print = false, bleed = false, fonts = false } = {}, onLine = () => {}) {
     const dir = W.resolvePiece(ws, slug);
     fs.mkdirSync(dest, { recursive: true });
     const results = [];
     for (const name of names) {
-      const r = await this.build(ws, slug, name, onLine);
-      const copied = [];
-      if (r.ok) {
-        const items = [r.target];
-        if (print && W.formatKind(name, W.frontMatter(fs.readFileSync(path.join(dir, "formats", `${name}.md`), "utf8")).data) === "sheet") {
+      // A card going to a commercial printer gets 1/8 in of bleed: a front matter setting of its own format file.
+      if (/^5x7/.test(name)) {
+        const f = path.join(dir, "formats", `${name}.md`), t = fs.readFileSync(f, "utf8");
+        const has = String(W.frontMatter(t).data.bleed) === "true";
+        if (bleed !== has) fs.writeFileSync(f, require("./blocks").frontSet(t, "bleed", bleed ? "true" : null));
+      }
+      const { r, items } = await this.serial(dir, name, async () => {
+        const r = await this.buildNow(ws, slug, name, onLine);
+        const items = r.ok ? [r.target] : [];
+        if (r.ok && print && W.formatKind(name, W.frontMatter(fs.readFileSync(path.join(dir, "formats", `${name}.md`), "utf8")).data) === "sheet") {
           const p = await this.runKit(ws, ["sheet", `formats/${name}.md`, `out/${r.tag}-print.pdf`, "--print"], { cwd: dir, onLine });
           if (p.code === 0) items.push(`out/${r.tag}-print.pdf`);
         }
+        return { r, items };
+      });
+      const copied = [];
+      if (r.ok) {
         for (const it of items) {
           const from = path.join(dir, it), to = path.join(dest, path.basename(it));
           fs.cpSync(from, to, { recursive: true });
@@ -158,6 +187,13 @@ class Kit {
         }
       }
       results.push({ name, ok: r.ok, step: r.step, copied, log: r.log });
+    }
+    // The brand's fonts, so a deck can be edited and presented on another computer.
+    if (fonts && results.some(r => r.ok && /^deck/.test(r.name))) {
+      const brand = W.frontMatter(fs.existsSync(path.join(dir, "content.md")) ? fs.readFileSync(path.join(dir, "content.md"), "utf8") : "").data.brand;
+      const zip = path.join(dest, "Brand fonts for PowerPoint.zip");
+      const f = await this.runKit(ws, ["fonts", zip, ...(brand ? [brand] : [])], { cwd: dir, onLine });
+      if (f.code === 0) results.push({ name: "fonts", ok: true, copied: [path.basename(zip)] });
     }
     return { ok: results.every(r => r.ok), results, dest };
   }

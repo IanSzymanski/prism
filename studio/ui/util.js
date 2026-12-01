@@ -37,7 +37,7 @@ export const STAGES = [
   { id: "draft", label: "In proof", hue: "var(--h2)" },
   { id: "approved", label: "Approved", hue: "var(--h3)" },
   { id: "design", label: "In design", hue: "var(--h4)" },
-  { id: "exported", label: "Exported", hue: "var(--accent)" },
+  { id: "exported", label: "Exported", hue: "var(--xp)" },
 ];
 
 export const KIND_ICON = { sheet: "file-text", deck: "presentation", social: "cards", email: "envelope", blog: "article", illustration: "paint-brush", web: "globe", motion: "film-strip" };

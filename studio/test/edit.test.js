@@ -96,3 +96,33 @@ test("versions keep the words and formats, say what changed, and restore", () =>
   assert.ok(!fs.existsSync(path.join(dir, "formats", "deck.md")));
   assert.equal(H.list(dir).length, 2, "the restore kept a copy of what it replaced");
 });
+
+test("a change to approved words bumps the version and is recorded as a design change", () => {
+  const Bk = require("../lib/blocks");
+  const src = "---\ntitle: A\nstatus: approved\nversion: 2\nchanges:\n  - \"v2 · fixed: typo\"\n---\n\nBody.\n";
+  const r = Bk.recordChange(src, '"old" to "new words" (in the sheet)');
+  assert.equal(r.version, 3);
+  assert.match(r.text, /^version: 3$/m);
+  assert.match(r.text, /changes:\n  - "v2 · fixed: typo"\n  - "v3 · design: \\"old\\" to \\"new words\\" \(in the sheet\)"\n---/);
+  assert.match(r.text, /\n\nBody\.\n$/, "the body is untouched");
+  const none = Bk.recordChange("---\ntitle: B\n---\nX\n", "added \"y\"");
+  assert.match(none.text, /^version: 1$/m);
+  assert.match(none.text, /^changes:\n  - "v1 · design: added \\"y\\""$/m);
+});
+
+test("the brand skin points brand files at the workspace and maps type roles onto the board", () => {
+  const os = require("os"), fs = require("fs"), path = require("path"), url = require("url");
+  const { skinCss, localize } = require("../lib/skin");
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), "skin-"));
+  const inside = url.pathToFileURL(path.join(ws, ".prism", "brand", "x", "font one.woff2")).href;
+  const outside = url.pathToFileURL(path.join(os.tmpdir(), "elsewhere.woff2")).href;
+  const css = `@font-face{src:url("${inside}")}.a{background:url("${outside}")}`;
+  const out = localize(css, ws);
+  assert.match(out, /url\("pfile:\/\/ws\/\.prism\/brand\/x\/font%20one\.woff2"\)/);
+  assert.match(out, /background:none/, "files outside the workspace are dropped, never loaded");
+  const f = path.join(ws, "prism.css");
+  fs.writeFileSync(f, ".prism-type-title{font-size:40px}.prism-type-body{font-size:11px}");
+  const skin = skinCss(ws, f);
+  assert.match(skin, /\[data-wire-root\] \.wmeta-t\{font-size:40px\}/);
+  assert.match(skin, /\[data-wire-root\] \.wx\{font-size:11px\}/);
+});

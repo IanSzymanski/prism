@@ -326,3 +326,27 @@ test("boards build, an edit is read back into the format file, and a sheet build
   assert.equal(p.thumb, `out/${s.design}-sheet-v2-preview.png`);
   await assert.rejects(kit.build(s.ws, s.design, "missing"), /doesn't exist/);
 });
+
+test("renaming a piece changes its name in Studio, not its words or folder", () => {
+  const s = sampleWorkspace();
+  const before = fs.readFileSync(path.join(s.ws, s.approved, "content.md"), "utf8");
+  assert.equal(W.renamePiece(s.ws, s.approved, "  Cedar Hollow, final  "), "Cedar Hollow, final");
+  const p = W.listPieces(s.ws).pieces.find(x => x.slug === s.approved);
+  assert.equal(p.title, "Cedar Hollow, final");
+  assert.equal(fs.readFileSync(path.join(s.ws, s.approved, "content.md"), "utf8"), before);
+  assert.ok(fs.existsSync(path.join(s.ws, s.approved)));
+});
+
+test("a build and a preview of the same format at once both finish (they take turns)", { skip: !kitReady && "no kit tools here", timeout: 600000 }, async () => {
+  const s = sampleWorkspace();
+  const kit = new K.Kit({ settings: {} });
+  const order = [];
+  const [b, p] = await Promise.all([
+    kit.build(s.ws, s.design, "sheet").then(r => { order.push("build"); return r; }),
+    kit.preview(s.ws, s.design, "sheet").then(r => { order.push("preview"); return r; }),
+  ]);
+  assert.equal(b.ok, true, b.log);
+  assert.equal(p.ok, true, p.error);
+  assert.deepEqual(order, ["build", "preview"], "the second waits for the first");
+  assert.equal(kit.queues.size, 0, "nothing left queued");
+});

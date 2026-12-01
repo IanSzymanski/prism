@@ -9,9 +9,9 @@ const OUTPUTS = [
   { fam: "Print", items: [["sheet", "Sheet", "Letter"], ["brochure", "Brochure", "Letter trifold"], ["5x7", "Card", "5 × 7 in"]] },
   { fam: "Presentation", items: [["deck", "Deck", "16:9"]] },
   { fam: "Social and email", items: [["social", "Posts", "1080 sq"], ["stories", "Story", "1080 × 1920"], ["carousel", "Carousel", "1080 × 1350"], ["email", "Email header", "600 wide"], ["html-email", "HTML email", "600 wide"]] },
-  { fam: "Web and film", items: [["blog", "Blog post", "header 16:9"], ["web", "Web page", "WordPress"], ["illustration", "Web illustration", "animated"], ["motion", "Film", "Claude Motion"]] },
+  { fam: "Web and film", items: [["blog", "Blog post", "header 16:9"], ["web", "Web page", "WordPress"], ["illustration", "Web illustration", "animated"], ["motion", "Animated film", "made in Claude Motion"]] },
 ];
-const PIECE_TYPES = ["Case study", "One-pager", "Announcement", "Event invite", "Guide", "Blog post", "Newsletter"];
+const PIECE_TYPES = ["Case study", "One-pager", "Announcement", "Event invite", "Guide", "Newsletter", "Report"];
 const STAGE = Object.fromEntries(STAGES.map(s => [s.id, s]));
 
 const S = {
@@ -24,7 +24,7 @@ const defaultBrand = () => (S.brands.find(b => b.default) || {}).id || null;
 const brandName = id => (S.brands.find(b => b.id === id) || {}).name || id || "";
 const panelOpen = () => S.view === "piece" ? S.panel.piece : S.panel.library;
 const stagePill = p => `<span class="pill st-${esc(p.stage)}"><i></i>${esc(p.stageLabel)}</span>`;
-const tags = p => `${p.quick ? `<span class="tag" title="Made in one pass, with no proof step">Quick</span>` : ""}${p.checks && p.stage === "draft" ? `<span class="tag warn" title="Sentences the reviewer flagged for you to check">${plural(p.checks, "check")} open</span>` : ""}`;
+const tags = p => `${p.quick ? `<span class="tag quiet" title="Quick: made in one pass, with no proof step">Quick, no proof</span>` : ""}${p.checks && p.stage === "draft" ? `<span class="tag warn" title="Sentences the reviewer flagged for you to check">${plural(p.checks, "check")} open</span>` : ""}`;
 const tech = s => S.technical ? s : "";
 const finder = () => S.init.platform === "darwin" ? "Finder" : "folder";
 
@@ -202,7 +202,13 @@ function cardsDraggable(el) {
     c.addEventListener("dragstart", e => { e.dataTransfer.setData("text/prism-slug", c.dataset.slug); e.dataTransfer.effectAllowed = "copy"; c.classList.add("drag"); });
     c.addEventListener("dragend", () => c.classList.remove("drag"));
     c.addEventListener("contextmenu", e => { e.preventDefault(); pieceMenu(c.dataset.slug, e.clientX, e.clientY); });
-    c.addEventListener("keydown", e => { if (e.key === "Enter") openPiece(c.dataset.slug); });
+    c.addEventListener("keydown", e => {
+      const m = e.metaKey || e.ctrlKey;
+      if (e.key === "Enter") openPiece(c.dataset.slug);
+      else if (e.key === "F2") { e.preventDefault(); renamePiece(c.dataset.slug); }
+      else if (m && e.key.toLowerCase() === "d") { e.preventDefault(); duplicatePiece(c.dataset.slug); }
+      else if (m && e.key.toLowerCase() === "e") { e.preventDefault(); e.stopPropagation(); exportDialog(c.dataset.slug); }
+    });
   });
 }
 
@@ -256,7 +262,7 @@ function renderPiece() {
   const tabs = [["overview", "Overview"], ["words", "Words"], ["claims", "Claims"], ["formats", "Formats", p.formats.length || ""], ["files", "Files"], ["history", "History"]];
   return `<div class="crumbs"><a data-act="back">${esc(libraryTitle())}</a>${icon("caret-right", "sm")}<span>${esc(p.title)}</span></div>
   <div class="phead"><h1>${esc(p.title)}</h1>${p.subtitle ? `<p class="sub">${esc(p.subtitle)}</p>` : ""}
-    <div class="pmeta">${stagePill(p)}${tags(p)}${p.brand || defaultBrand() ? `<span class="chip">${icon("palette", "sm")}&nbsp;${esc(brandName(p.brand || defaultBrand()))}</span>` : ""}${p.version ? `<span class="chip" title="Version of the approved words">Words v${p.version}</span>` : ""}${p.package ? `<span class="chip">${esc(p.package)} package</span>` : ""}${p.figures === "illustrative" ? `<span class="chip">Illustrative figures</span>` : ""}${p.canvas ? `<a class="chip" data-act="external" data-href="${esc(p.canvas)}">${icon("arrow-square-out", "sm")}&nbsp;Claude Design canvas</a>` : ""}</div></div>
+    <div class="pmeta">${stagePill(p)}${tags(p)}${p.brand || defaultBrand() ? `<span class="chip">${icon("palette", "sm")}&nbsp;${esc(brandName(p.brand || defaultBrand()))}</span>` : ""}${p.version ? (postApproval(p).length ? `<span class="chip warn" title="The approved words changed after approval">Words v${p.version} · changed since approval</span>` : `<span class="chip" title="Version of the approved words">Words v${p.version}</span>`) : ""}${p.package ? `<span class="chip">${esc(p.package)} package</span>` : ""}${p.figures === "illustrative" ? `<span class="chip">Illustrative figures</span>` : ""}${p.canvas ? `<a class="chip" data-act="external" data-href="${esc(p.canvas)}">${icon("arrow-square-out", "sm")}&nbsp;Claude Design canvas</a>` : ""}</div></div>
   <div class="pacts"><button class="btn primary" data-act="${pr.act}" ${pr.v ? `data-v="${esc(pr.v)}"` : ""}>${icon(pr.icon)}${esc(pr.label)}</button>${secondary}
     <div class="spacer"></div>
     <button class="btn icon" data-act="pin" title="${p.pinned ? "Unpin" : "Pin to the top of the library"}" style="${p.pinned ? "color:var(--accent)" : ""}">${icon("push-pin")}</button>
@@ -280,18 +286,31 @@ function renderTab(p) {
   }
 }
 
+// Changes made to the approved words after approval (in design mode or by the assistant), from content.md's changes list.
+function postApproval(p) {
+  if (String(p.status).toLowerCase() !== "approved" || !p.content) return [];
+  const fm = /^---\n([\s\S]*?)\n---/.exec(p.content.replace(/\r\n/g, "\n"));
+  const block = fm ? (/^changes:\s*\n((?:\s+-.*\n?)*)/m.exec(fm[1] + "\n") || [, ""])[1] : "";
+  return block.split("\n").map(l => l.replace(/^\s+-\s*/, "").replace(/^["']|["']$/g, "").replace(/\\"/g, '"').trim()).filter(Boolean)
+    .filter(t => /·\s*(design|canvas|chat|fixed)/.test(t)).map(t => { const m = /^v(\d+)\s*·\s*(\w+):\s*(.*)$/.exec(t) || []; return { v: +m[1], how: m[2], text: m[3] || t }; });
+}
 function wordsTab(p) {
   if (!p.content) return `<div class="empty">${icon("note")}<h2>No words yet</h2><p>Prism writes them from the material, for you to proof here.</p></div>`;
   const checks = countChecks(p.content), approved = String(p.status).toLowerCase() === "approved";
-  return `<div class="row" style="margin-bottom:12px"><span class="small muted">Hover a paragraph and click the pencil to edit it. Changes save to the piece's words.</span><div class="spacer"></div><button class="btn sm" data-act="open-file" data-rel="content.md">${icon("arrow-square-out", "sm")}Open in editor</button></div>
-    <article class="doc words">${md(p.content, { slug: p.slug, editable: true })}</article>
-    <div class="approvebar">${approved ? `${icon("seal-check")}<span><b>Approved</b> · words v${p.version}. Any change goes back through Prism to every format.</span>`
+  const since = postApproval(p);
+  let html = md(p.content, { slug: p.slug, editable: true });
+  for (const c of since) { const q = /"([^"]{8,})"\s*(?:\(|$)/.exec(c.text) || /to "([^"]{8,})"/.exec(c.text); if (q) { const e = esc(q[1].trim()); if (html.includes(e)) html = html.replace(e, `<mark class="changed" title="Changed after approval">${e}</mark>`); } }
+  return `${since.length ? `<div class="sincebox">${icon("info")}<div><b>Changed since approval · now v${p.version}</b>${since.slice(-5).map(c => { const w = /\(in the ([\w-]+)\)$/.exec(c.text), now = /(?:^|to |added )"([^"]+)"\s*(?:\(|$)/.exec(c.text); return `<span>${esc(w ? w[1].replace(/-/g, " ").replace(/^./, x => x.toUpperCase()) + ", in design mode" : c.how === "chat" ? "Assistant" : "Edited")}: ${now ? `now reads “${esc(now[1])}”` : esc(c.text)}</span>`; }).join("")}<div class="row"><button class="btn sm" data-act="say" data-v="Proofread the changes made to the approved words since approval and flag anything that needs a check.">${icon("sparkle", "sm")}Ask Prism to proof the changes</button></div></div></div>` : ""}
+    <div class="row" style="margin-bottom:12px"><span class="small muted">Hover a paragraph and click the pencil to edit it.</span><div class="spacer"></div><button class="btn sm" data-act="say" data-v="Share the words for review in a Claude Doc so others can comment." title="Prism makes a shared doc people can comment on">${icon("chat-text", "sm")}Share for review…</button><button class="btn sm" data-act="open-file" data-rel="content.md">${icon("arrow-square-out", "sm")}Open in editor</button></div>
+    <article class="doc words">${html}</article>
+    <div class="approvebar">${approved ? `${icon("seal-check")}<span><b>Approved</b> · words v${p.version}${since.length ? `, ${plural(since.length, "change")} since` : ""}. Any change goes back through Prism to every format.</span>`
       : `${icon(checks ? "warning-circle" : "check-circle")}<span>${checks ? `<b>${plural(checks, "check")} open.</b> Keep, cut or fix each flagged sentence, then approve.` : "<b>No checks open.</b> Approve the words to start laying them out."}</span><div class="spacer"></div><button class="btn primary" data-act="approve" ${checks ? "disabled" : ""}>${icon("seal-check")}Approve the words</button>`}</div>`;
 }
 
 function fmtThumb(p, f) {
   const prev = f.outputs.find(o => o.preview) || f.outputs.find(o => isImage(o.rel)) || null;
-  if (prev) return `<img src="${pfile(p.slug, prev.rel)}?v=${Math.round(prev.mtime)}" alt="" class="${prev.preview ? "pv" : ""}">`;
+  const boardNewer = f.thumbAt && (!prev || f.thumbAt > prev.mtime + 1000);
+  if (prev && !boardNewer) return `<img src="${pfile(p.slug, prev.rel)}?v=${Math.round(prev.mtime)}" alt="" class="${prev.preview ? "pv" : ""}">`;
   if (f.board !== "none") return `<img src="${pfile(p.slug, `.prism/studio/thumbs/${f.name}.png`)}?v=${Math.round(f.mtime)}" alt="" class="bd" data-fallback-icon="${KIND_ICON[f.kind] || "file"}">`;
   return `<span class="fph">${icon(KIND_ICON[f.kind] || "file")}</span>`;
 }
@@ -317,7 +336,7 @@ function overviewTab(p) {
     <div style="display:grid;gap:14px;align-content:start">
       ${p.content ? `<div class="box"><div class="row"><h3 style="margin:0">Words</h3><div class="spacer"></div><button class="btn sm" data-act="tab" data-v="words">Read</button></div><p class="small muted" style="margin-top:6px">${String(p.status).toLowerCase() === "approved" ? `Approved · v${p.version}` : "In proof"}${countChecks(p.content) ? ` · ${plural(countChecks(p.content), "check")} open` : ""}${p.exportsWanted.length ? ` · asked for ${esc(p.exportsWanted.join(", "))}` : ""}</p></div>` : ""}
       <div class="box dropzone" data-drop-material="1"><div class="row"><h3 style="margin:0">Material</h3><div class="spacer"></div><button class="btn sm" data-act="add-material">${icon("upload-simple", "sm")}Add</button></div><p class="small muted" style="margin:6px 0 10px">What Prism drafts from, kept exactly as you gave it. Drop files here.</p><div class="files">${material}</div></div>
-      ${p.history && p.history.length ? `<div class="box"><div class="row"><h3 style="margin:0">Recent changes</h3><div class="spacer"></div><button class="btn sm ghost" data-act="tab" data-v="history">History</button></div><div class="hlist small">${p.history.slice(0, 3).map(h => `<div><span>${esc(h.label.replace(/^Before:?\s*/, ""))}</span><em>${ago(Date.parse(h.at))}</em></div>`).join("")}</div></div>` : ""}
+      ${p.history && p.history.length ? `<div class="box"><div class="row"><h3 style="margin:0">Recent changes</h3><div class="spacer"></div><button class="btn sm ghost" data-act="tab" data-v="history">History</button></div><div class="hlist small">${p.history.slice(0, 3).map(h => { const l = verLabel(h); return `<div><span>${esc(l.who)}: ${esc(l.what)}</span><em>${ago(Date.parse(h.at))}</em></div>`; }).join("")}</div></div>` : ""}
     </div></div>`;
 }
 
@@ -328,13 +347,34 @@ function filesTab(p) {
   return `<div class="row" style="margin-bottom:12px"><button class="btn sm" data-act="add-material">${icon("upload-simple", "sm")}Add material</button><button class="btn sm" data-act="reveal">${icon("folder-open", "sm")}Show in ${finder()}</button><span class="small muted">Click a file to open it. Drop files here to add them to the material.</span></div><div class="files dropzone" data-drop-material="1">${rows}</div>`;
 }
 
+function verLabel(h) {
+  const t = h.label.replace(/^Before:?\s*/i, "").replace(/\.$/, "");
+  return h.kind === "claude" ? { who: "Assistant", what: `“${t}”`, icon: "sparkle" } : h.kind === "design" ? { who: "Design mode", what: t.replace(/^(changing|switching|replacing|design edits to)/i, m => m.charAt(0).toUpperCase() + m.slice(1)), icon: "layout" } : h.kind === "words" ? { who: "Words", what: t.charAt(0).toUpperCase() + t.slice(1), icon: "note-pencil" } : h.kind === "restore" ? { who: "History", what: "Went back to an earlier version", icon: "clock-counter-clockwise" } : { who: "Studio", what: t, icon: "circle" };
+}
+function logEntries(log) {
+  const out = [];
+  let date = "";
+  for (const line of String(log || "").split("\n")) {
+    const d = /^##\s+(\d{4}-\d{2}-\d{2})/.exec(line) || /^-\s+(\d{4}-\d{2}-\d{2})\s+·/.exec(line);
+    if (d) date = d[1];
+    const m = /^-\s+(?:\d{4}-\d{2}-\d{2}\s+·\s+)?(.*)$/.exec(line);
+    if (!m || /^#/.test(line)) continue;
+    let text = m[1].replace(/`/g, "").replace(/\b(source|formats|out|images)\/([\w.-]+)/g, (x, dir, f) => dir === "formats" ? f.replace(/\.md$/, "") : f).replace(/\bcontent\.md\b/g, "the words").replace(/\bclaims\.md\b/g, "the claims").replace(/\b([\w-]+)\.md\b/g, "$1");
+    if (!text.trim()) continue;
+    text = text.replace(/^Studio:\s*/, "").replace(/(?:[A-Za-z]:)?[\\/](?:[^\s"\\/]+[\\/])+([^\s"\\/]+)/g, "$1");
+    out.push({ date, text: text.charAt(0).toUpperCase() + text.slice(1), who: /^Studio:/.test(m[1]) ? "You" : "Prism" });
+  }
+  return out.reverse();
+}
 function historyTab(p) {
   const hs = p.history || [];
-  return `<div class="two"><div style="display:grid;gap:10px;align-content:start"><h3>Versions</h3><p class="small muted">Studio keeps a version before every change: design edits, the assistant's changes, restores. Going back keeps a copy of what it replaces.</p>
-    ${hs.length ? `<div class="vlist">${hs.map(h => `<div class="ver"><div><b>${esc(h.label.replace(/^Before:?\s*/i, "Before "))}</b><span class="small muted">${new Date(h.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span></div><button class="btn sm" data-act="restore" data-v="${esc(h.id)}">${icon("arrow-counter-clockwise", "sm")}Go back to this</button></div>`).join("")}</div>` : `<p class="small muted">No versions yet.</p>`}</div>
-    <div style="display:grid;gap:10px;align-content:start"><h3>Activity</h3>${p.log ? `<article class="doc small">${md(p.log, { slug: p.slug, front: false })}</article>` : `<p class="small muted">Nothing logged yet.</p>`}</div></div>`;
+  const log = logEntries(p.log);
+  return `<div class="two"><div style="display:grid;gap:10px;align-content:start"><h3>Versions</h3><p class="small muted">A version is kept before every change. Going back keeps a copy of what it replaces, so nothing is lost.</p>
+    ${hs.length ? `<div class="vlist">${hs.map((h, i) => { const l = verLabel(h); return `<div class="ver"><span class="vic">${icon(l.icon, "sm")}</span><div class="vt"><b>${esc(l.what)}</b><span class="small muted">${esc(l.who)} · <time title="${esc(new Date(h.at).toLocaleString())}">${ago(Date.parse(h.at))}</time></span></div><button class="btn sm" data-act="restore" data-v="${esc(h.id)}" title="Put the piece back as it was before this change">${icon("arrow-counter-clockwise", "sm")}Restore</button></div>`; }).join("")}</div>` : `<p class="small muted">No versions yet.</p>`}</div>
+    <div style="display:grid;gap:10px;align-content:start"><h3>Activity</h3>${log.length ? `<div class="tline">${log.slice(0, 40).map(e => `<div class="te"><i></i><div><span>${esc(e.text)}</span><em>${esc(e.who)}${e.date ? ` · ${esc(new Date(e.date + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" }))}` : ""}</em></div></div>`).join("")}</div>` : `<p class="small muted">Nothing yet.</p>`}</div></div>`;
 }
 
+const fmtLabelOf = n => { const f = S.piece && S.piece.formats.find(x => x.name === n); return f ? f.label.toLowerCase() : n.replace(/-/g, " "); };
 // ---- the assistant -----------------------------------------------------------------------------------------------------------
 // Tool calls in words a designer reads: what Prism is doing, not which command it ran.
 function friendly(a) {
@@ -350,7 +390,7 @@ function changesCard(m) {
   const lines = [];
   if (t) lines.push(`<div class="cx"><span>Headline</span><s>${esc(t.title.was)}</s><b>${esc(t.title.now)}</b></div>`);
   if (words && words.paragraphs) lines.push(`<div class="cx"><span>Words</span><b>${plural(words.paragraphs, "paragraph")} changed</b></div>`);
-  if (fmts.length) lines.push(`<div class="cx"><span>Formats</span><b>${esc(fmts.map(f => f.file.replace(/^formats\/|\.md$/g, "")).join(", "))} updated</b></div>`);
+  if (fmts.length) lines.push(`<div class="cx"><span>Formats</span><b>${esc((n => (n.length > 1 ? n.slice(0, -1).join(", ") + " and " + n[n.length - 1] : n[0]).replace(/^./, c => c.toUpperCase()))(fmts.map(f => fmtLabelOf(f.file.replace(/^formats\/|\.md$/g, "")))))} updated</b></div>`);
   if (!lines.length) lines.push(`<div class="cx"><span>Files</span><b>${plural(m.changed.length, "file")} changed</b></div>`);
   return `<div class="changes"><div class="row"><b>${icon("check-circle", "sm")} Changes</b><div class="spacer"></div><button class="btn sm" data-act="undo-turn" data-v="${esc(m.snapshot)}" title="Put the piece back as it was before this message">${icon("arrow-counter-clockwise", "sm")}Undo</button></div>${lines.join("")}</div>`;
 }
@@ -441,8 +481,8 @@ function newPiece(prefill = {}) {
         <div class="field"><label for="np-notes">Or paste text</label><textarea id="np-notes" placeholder="Notes, a transcript, an email…"></textarea></div>
         <div class="fgrid"><div class="field"><label for="np-aud">Audience</label><input id="np-aud" placeholder="Who reads it"></div>
           <div class="field"><label for="np-brand">Brand</label><div class="select"><select id="np-brand">${brands.map(b => `<option value="${esc(b.id)}"${b.default ? " selected" : ""}>${esc(b.name)}</option>`).join("")}</select>${icon("caret-down", "sm")}</div></div></div>
-        <div class="fgrid"><div class="field"><span class="lb">Process</span><div class="seg wide" id="np-mode"><button class="on" data-v="full" title="Draft, your proof and approval, then every output">Full, with proof</button><button data-v="quick" title="One output in one pass, no questions or proof stop">Quick</button></div></div>
-          <div class="field"><span class="lb">Figures</span><div class="seg wide" id="np-fig"><button class="on" data-v="real">Real</button><button data-v="illustrative">Illustrative</button></div></div></div>
+        <div class="fgrid"><div class="field"><span class="lb">Process</span><div class="seg wide" id="np-mode"><button class="on" data-v="full" title="Prism drafts, you proof and approve, then every output is made">With proof</button><button data-v="quick" title="One file in one pass, with no questions or proof step">Quick</button></div><span class="hint" id="np-mode-hint">Draft, your proof and approval, then the files.</span></div>
+          <div class="field"><span class="lb">Figures</span><div class="seg wide" id="np-fig"><button class="on" data-v="real">Real</button><button data-v="illustrative">Illustrative</button></div><span class="hint" id="np-fig-hint">Numbers come from your material.</span></div></div>
         ${S.org.collections.length ? `<div class="field"><label for="np-col">Collection</label><div class="select"><select id="np-col"><option value="">None</option>${S.org.collections.map(c => `<option value="${esc(c.id)}"${S.filter.type === "collection" && S.filter.value === c.id ? " selected" : ""}>${esc(c.name)}</option>`).join("")}</select>${icon("caret-down", "sm")}</div></div>` : ""}
         <div class="field"><label for="np-ask">Anything else for Prism</label><input id="np-ask" placeholder="End on a demo invite, keep it to two pages…"></div>
       </div>
@@ -457,8 +497,8 @@ function newPiece(prefill = {}) {
     if (t.dataset.out) { st.outputs.has(t.dataset.out) ? st.outputs.delete(t.dataset.out) : st.outputs.add(t.dataset.out); t.classList.toggle("on"); return; }
     if (t.dataset.rm) { st.files.splice(+t.dataset.rm, 1); files(); return; }
     if (t.closest("#np-type")) { st.type = t.dataset.v; $$("#np-type .opt", root).forEach(o => o.classList.toggle("on", o === t)); return; }
-    if (t.closest("#np-fig")) { st.figures = t.dataset.v; $$("#np-fig button", root).forEach(o => o.classList.toggle("on", o === t)); return; }
-    if (t.closest("#np-mode")) { st.mode = t.dataset.v; $$("#np-mode button", root).forEach(o => o.classList.toggle("on", o === t)); return; }
+    if (t.closest("#np-fig")) { st.figures = t.dataset.v; $$("#np-fig button", root).forEach(o => o.classList.toggle("on", o === t)); $("#np-fig-hint", root).textContent = st.figures === "real" ? "Numbers come from your material." : "A fictional example: figures are made up and labelled as such."; return; }
+    if (t.closest("#np-mode")) { st.mode = t.dataset.v; $$("#np-mode button", root).forEach(o => o.classList.toggle("on", o === t)); $("#np-mode-hint", root).textContent = st.mode === "full" ? "Draft, your proof and approval, then the files." : "One file in one pass, no proof step. Check it afterwards."; return; }
     if (t.id === "np-add") { st.files.push(...await call("files:pick", { title: "Add material" })); files(); return; }
     if (t.id === "np-create") {
       const pkg = $("#np-pkg", root) ? $("#np-pkg", root).value : "";
@@ -490,24 +530,34 @@ async function exportDialog(slug, only) {
   const p = slug === S.slug && S.piece ? S.piece : await call("piece:get", slug);
   const fmts = p.formats.filter(f => f.kind && f.kind !== "motion");
   if (!fmts.length) { toast("This piece has nothing to export yet."); return; }
-  const pick = new Set(only ? [only] : fmts.map(f => f.name));
-  let dest = null;
-  const pages = fmts.some(f => f.kind === "sheet");
+  const stale = fmts.filter(f => !f.exported || !f.exported.current).map(f => f.name);
+  const pick = new Set(only ? [only, ...stale] : (stale.length ? stale : fmts.map(f => f.name)));
+  let dest = await call("export:defaultDest", slug).catch(() => null);
+  const what = f => f.kind === "sheet" ? (/^5x7/.test(f.name) ? "PDF for screen and print" : "PDF, Letter, for screen and print") : f.kind === "deck" ? "Editable PowerPoint with native charts" : f.kind === "social" ? "PNG images at full size (1080 px), and captions" : f.kind === "email" ? "HTML email, images and a plain-text version" : f.kind === "blog" ? "Header image, charts and the post for WordPress" : f.kind === "web" ? "Block markup and page settings for WordPress" : f.kind === "illustration" ? "HTML block, plus still images" : f.describe;
+  const has = re => fmts.some(f => pick.has(f.name) && re.test(f.name));
   const { root, close } = modal(`<div class="dhead"><h2>Export</h2><button class="btn ghost icon" data-close title="Close">${icon("x")}</button></div>
-    <div class="dbody"><p class="muted">Each format is built in the brand, checked against the approved words, and saved to the folder you choose.</p>
-      <div class="xlist">${fmts.map(f => `<label class="xrow"><input type="checkbox" data-x="${esc(f.name)}" ${pick.has(f.name) ? "checked" : ""}><span class="xth">${fmtThumb(p, f)}</span><span class="xbd"><b>${esc(f.label)}</b><span class="small muted">${esc(f.describe)}</span></span>${fmtStatus(f)}</label>`).join("")}</div>
-      ${pages ? `<label class="toggle"><input type="checkbox" id="x-print"> Also make a print copy of page formats, on plain white paper for office printers</label>` : ""}
-      <div class="field"><span class="lb">Save to</span><div class="dest"><span id="x-dest" class="muted">Choose a folder…</span><button class="btn sm" id="x-choose">${icon("folder-open", "sm")}Choose…</button></div></div>
+    <div class="dbody"><p class="muted">Each format is built in the brand, checked against the approved words, and saved to the folder below. Formats that changed since their last export are selected.</p>
+      <div class="xlist">${fmts.map(f => `<label class="xrow"><input type="checkbox" data-x="${esc(f.name)}" ${pick.has(f.name) ? "checked" : ""}><span class="xth">${fmtThumb(p, f)}</span><span class="xbd"><b>${esc(f.label)}</b><span class="small muted">${esc(what(f))}</span></span>${fmtStatus(f)}</label>`).join("")}</div>
+      <div class="xopts">
+        <label class="toggle" data-for="page"><input type="checkbox" id="x-print"> <span><b>Print copy on plain white paper</b><em>For office printers: the same page without the tinted ground, saved beside the screen PDF.</em></span></label>
+        <label class="toggle" data-for="card"><input type="checkbox" id="x-bleed"> <span><b>Bleed for a commercial printer</b><em>Adds 1/8 in on every edge of the card; backgrounds and cover photos run into it.</em></span></label>
+        <label class="toggle" data-for="deck"><input type="checkbox" id="x-fonts" checked> <span><b>Brand fonts for PowerPoint</b><em>A zip of the brand's fonts, so the deck can be edited and presented on any computer.</em></span></label>
+      </div>
+      <div class="field"><span class="lb">Save to</span><div class="dest"><span id="x-dest">${esc(dest || "Choose a folder…")}</span><button class="btn sm" id="x-choose">${icon("folder-open", "sm")}Change…</button></div></div>
     </div>
     <div class="dfoot"><span class="small muted" id="x-count"></span><div class="spacer"></div><button class="btn" data-close>Cancel</button><button class="btn primary" id="x-go">${icon("export", "sm")}Export</button></div>`);
-  const sync = () => { $("#x-count", root).textContent = plural(pick.size, "format"); $("#x-go", root).disabled = !pick.size; };
+  const sync = () => {
+    $("#x-count", root).textContent = plural(pick.size, "format");
+    $("#x-go", root).disabled = !pick.size || !dest;
+    const show = { page: fmts.some(f => pick.has(f.name) && f.kind === "sheet"), card: has(/^5x7/), deck: has(/^deck/) };
+    $$(".xopts [data-for]", root).forEach(l => { l.hidden = !show[l.dataset.for]; });
+  };
   sync();
   root.addEventListener("change", e => { const c = e.target.closest("[data-x]"); if (c) { c.checked ? pick.add(c.dataset.x) : pick.delete(c.dataset.x); sync(); } });
-  $("#x-choose", root).addEventListener("click", async () => { const d = await call("export:choose", slug); if (d) { dest = d; $("#x-dest", root).textContent = d; $("#x-dest", root).classList.remove("muted"); } });
+  $("#x-choose", root).addEventListener("click", async () => { const d = await call("export:choose", slug); if (d) { dest = d; $("#x-dest", root).textContent = d; sync(); } });
   $("#x-go", root).addEventListener("click", async () => {
-    if (!dest) { dest = await call("export:choose", slug); if (!dest) return; }
     const names = fmts.filter(f => pick.has(f.name)).map(f => f.name);
-    await call("export:run", slug, names, dest, { print: !!($("#x-print", root) || {}).checked });
+    await call("export:run", slug, names, dest, { print: $("#x-print", root).checked, bleed: $("#x-bleed", root).checked, fonts: $("#x-fonts", root).checked });
     close();
   });
 }
@@ -525,7 +575,7 @@ async function settingsDialog(tab = "general") {
       <section data-sp="assistant">
         <div class="chk${S.claude.available ? "" : " no"}">${icon(S.claude.available ? "check-circle" : "info")}<div><b>${S.claude.available ? "Claude Code is connected" : "Claude Code isn't installed"}</b><div class="small muted">${S.claude.available ? "The assistant works on your pieces from inside Studio." : "Studio copies each message for you to paste into a Claude Cowork task with your workspace folder. Install Claude Code and sign in to work here instead."}</div></div></div>
         <div class="fgrid"><div class="field"><label for="st-perm">What the assistant may do</label><div class="select"><select id="st-perm">${[["acceptEdits", "Edit files in the workspace"], ["auto", "Decide what's safe on its own"], ["bypassPermissions", "Anything, without asking"]].map(([v, l]) => `<option value="${v}"${s.permissionMode === v ? " selected" : ""}>${l}</option>`).join("")}</select>${icon("caret-down", "sm")}</div><span class="hint">It only ever works in your workspace folder.</span></div>
-          <div class="field"><label for="st-model">Model</label><input id="st-model" placeholder="Claude Code's default" value="${esc(s.model)}"></div></div>
+          <div class="field"><label for="st-model">Model</label><div class="select"><select id="st-model">${[["", "Claude Code's default"], ["opus", "Opus: most capable"], ["sonnet", "Sonnet: balanced"], ["haiku", "Haiku: fastest"]].map(([v, l]) => `<option value="${v}"${(s.model || "") === v ? " selected" : ""}>${l}</option>`).join("")}${s.model && !["opus", "sonnet", "haiku"].includes(s.model) ? `<option value="${esc(s.model)}" selected>${esc(s.model)}</option>` : ""}</select>${icon("caret-down", "sm")}</div></div></div>
         <label class="toggle"><input type="checkbox" id="st-cmd"${s.allowCommands !== false ? " checked" : ""}> Let the assistant build and check files without asking</label>
       </section>
       <section data-sp="advanced">
@@ -611,20 +661,31 @@ function popup(x, y, items) {
   const r = m.getBoundingClientRect();
   m.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + "px";
   m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + "px";
-  const off = () => { m.remove(); document.removeEventListener("mousedown", out, true); document.removeEventListener("keydown", key, true); };
+  const off = () => { m.remove(); $$(".ctxsel").forEach(c => c.classList.remove("ctxsel")); document.removeEventListener("mousedown", out, true); document.removeEventListener("keydown", key, true); };
   const out = e => { if (!m.contains(e.target)) off(); };
   const key = e => { if (e.key === "Escape") { e.stopPropagation(); off(); } };
   setTimeout(() => { document.addEventListener("mousedown", out, true); document.addEventListener("keydown", key, true); });
   m.addEventListener("click", e => { const b = e.target.closest("[data-i]"); if (b) { off(); items[+b.dataset.i].run(); } });
 }
+async function renamePiece(slug) {
+  const p = S.pieces.find(q => q.slug === slug) || S.piece;
+  const n = await textPrompt("Rename piece", "Name in Studio (the headline in the words doesn't change)", p ? p.title : "");
+  if (!n) return;
+  await call("piece:rename", slug, n); await refresh(); toast("Renamed");
+}
+async function duplicatePiece(slug) { const c = await call("piece:duplicate", slug); await refresh(); toast("Duplicated"); return c; }
 function pieceMenu(slug, x, y) {
   const p = S.pieces.find(q => q.slug === slug) || S.piece;
   if (!p) return;
   const cols = S.org.collections;
+  const mod = S.init.platform === "darwin" ? "⌘" : "Ctrl+";
+  const card = $(`.card[data-slug="${CSS.escape(slug)}"], .trow[data-slug="${CSS.escape(slug)}"]`);
+  if (card) card.classList.add("ctxsel");
   popup(x, y, [
-    { label: "Open", icon: "arrow-square-out", key: "↵", run: () => openPiece(slug) },
-    ...(p.formats.some(f => f.kind && f.kind !== "motion") ? [{ label: "Open design mode", icon: "layout", run: async () => { await openPiece(slug); act("design", {}); } }, { label: "Export…", icon: "export", run: () => exportDialog(slug) }] : []),
-    { label: "Duplicate", icon: "copy-simple", run: async () => { const c = await call("piece:duplicate", slug); await refresh(); toast("Duplicated"); if (S.view === "piece") openPiece(c); } },
+    { label: "Open", icon: "arrow-square-out", key: "Enter", run: () => openPiece(slug) },
+    { label: "Rename…", icon: "pencil-simple", key: "F2", run: () => renamePiece(slug) },
+    ...(p.formats.some(f => f.kind && f.kind !== "motion") ? [{ label: "Open design mode", icon: "layout", run: async () => { await openPiece(slug); act("design", {}); } }, { label: "Export…", icon: "export", key: `${mod}E`, run: () => exportDialog(slug) }] : []),
+    { label: "Duplicate", icon: "copy-simple", key: `${mod}D`, run: async () => { const c = await duplicatePiece(slug); if (S.view === "piece") openPiece(c); } },
     "-",
     ...(cols.length ? [{ head: "Collections" }, ...cols.map(c => ({ label: (p.collections.includes(c.id) ? "Remove from " : "Add to ") + c.name, icon: p.collections.includes(c.id) ? "check" : "stack", run: () => org({ type: p.collections.includes(c.id) ? "collection.remove" : "collection.add", id: c.id, slug }) }))] : []),
     { label: "New collection with this piece…", icon: "plus", run: async () => { const n = await textPrompt("New collection", "Name"); if (n) org({ type: "collection.create", name: n, slug }); } },
@@ -660,7 +721,7 @@ function searchBox() {
   const q = $("#q"), box = $("#results");
   let items = [], sel = -1;
   const hl = (s, needle) => { const i = s.toLowerCase().indexOf(needle.toLowerCase()); return i < 0 ? esc(s) : esc(s.slice(0, i)) + "<mark>" + esc(s.slice(i, i + needle.length)) + "</mark>" + esc(s.slice(i + needle.length)); };
-  const where = rel => rel === "content.md" ? "The words" : rel === "claims.md" ? "Claims" : rel === "log.md" ? "Activity" : rel.startsWith("formats/") ? rel.replace(/^formats\/|\.md$/g, "").replace(/-/g, " ") + " layout" : rel.startsWith("source/") ? "Material" : rel.split("/").pop();
+  const where = rel => rel === "content.md" ? "The words" : rel === "claims.md" ? "Claims" : rel === "log.md" ? "Activity" : rel.startsWith("formats/") ? rel.replace(/^formats\/|\.md$/g, "").replace(/-/g, " ").replace(/^./, c => c.toUpperCase()) + " layout" : rel.startsWith("source/") ? "Material" : /-captions\.md$/.test(rel) ? "Captions" : rel.split("/").pop();
   const show = async () => {
     const v = q.value.trim();
     if (!v) { box.hidden = true; return; }
@@ -669,9 +730,12 @@ function searchBox() {
     items = [...r.pieces.map(p => ({ kind: "piece", ...p })), ...r.files.filter(f => visibleRel(f.rel)).map(f => ({ kind: "file", ...f })), ...r.text.filter(t => visibleRel(t.rel)).map(t => ({ kind: "text", ...t }))];
     sel = items.length ? 0 : -1;
     const sec = (title, kind, fn) => { const l = items.filter(i => i.kind === kind); return l.length ? `<h5>${title}</h5>` + l.map(i => `<div class="res${items.indexOf(i) === sel ? " on" : ""}" data-i="${items.indexOf(i)}">${fn(i)}</div>`).join("") : ""; };
-    box.innerHTML = (sec("Pieces", "piece", i => `<b>${hl(i.title, v)}</b><span>${esc(i.stage)}</span>`)
-      + sec("Files", "file", i => `<b>${hl(i.rel.split("/").pop(), v)}</b><span>${esc(i.title)}</span>`)
-      + sec("In the words", "text", i => `<b>${esc(i.title)} <span class="muted">· ${esc(where(i.rel))}</span></b><span>${hl(i.snippet, v)}</span>`)) || `<p class="small muted" style="padding:10px">Nothing matches “${esc(v)}”.</p>`;
+    const pc = slug => S.pieces.find(x => x.slug === slug);
+    const th = slug => { const p = pc(slug); return p && p.thumb ? `<img src="${pfile(slug, p.thumb)}" alt="">` : icon("note", "sm"); };
+    const friendlyFile = i => S.technical ? i.rel.split("/").pop() : (/-captions\.md$/.test(i.rel) ? "Captions" : where(i.rel) === i.rel.split("/").pop() ? i.rel.split("/").pop() : where(i.rel));
+    box.innerHTML = ((sec("Pieces", "piece", i => `<div class="rt">${th(i.slug)}</div><div class="rb"><b>${hl(i.title, v)}</b><span>${esc(i.stage)}</span></div>`)
+      + sec("Files", "file", i => `<div class="rt">${icon(fileIcon(i.rel), "sm")}</div><div class="rb"><b>${hl(friendlyFile(i), v)}</b><span>${esc(i.title)}</span></div>`)
+      + sec("In the words", "text", i => `<div class="rt">${th(i.slug)}</div><div class="rb"><b>${esc(i.title)} <span class="muted">· ${esc(where(i.rel))}</span></b><span>${hl(i.snippet, v)}</span></div>`)) || `<p class="small muted" style="padding:10px">Nothing matches “${esc(v)}”.</p>`) + `<div class="rfoot"><span><kbd>↑</kbd><kbd>↓</kbd> to move</span><span><kbd>Enter</kbd> to open</span><span><kbd>Esc</kbd> to close</span></div>`;
     box.hidden = false;
   };
   const go = i => {

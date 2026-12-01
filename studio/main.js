@@ -10,10 +10,11 @@ const { Settings } = require("./lib/settings");
 const H = require("./lib/history");
 const T = require("./lib/textedit");
 const Bk = require("./lib/blocks");
+const { skinCss } = require("./lib/skin");
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true } },
-  { scheme: "pfile", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+  { scheme: "pfile", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
 ]);
 
 const UI = path.join(__dirname, "ui");
@@ -32,23 +33,65 @@ const need = () => { if (!ws) throw new Error("Open a workspace first."); return
 const pieceDir = slug => W.resolvePiece(need(), slug);
 const readF = f => { try { return fs.readFileSync(f, "utf8"); } catch { return null; } };
 
+// ---- the brand on the board ------------------------------------------------------------------------------------------------
+const skins = new Map();
+async function brandOf(slug) {
+  const dir = pieceDir(slug);
+  const fm = W.frontMatter(readF(path.join(dir, "content.md")) || "").data;
+  if (fm.brand) return fm.brand;
+  for (const f of fs.existsSync(path.join(dir, "formats")) ? fs.readdirSync(path.join(dir, "formats")) : []) {
+    const b = W.frontMatter(readF(path.join(dir, "formats", f)) || "").data.brand;
+    if (b) return b;
+  }
+  return ((await kit.brands(ws).catch(() => [])).find(b => b.default) || {}).id || null;
+}
+async function skinFor(slug) {
+  const brand = await brandOf(slug);
+  if (!brand) return "";
+  const key = `${ws}|${brand}`;
+  if (skins.has(key)) return skins.get(key);
+  const out = path.join(ws, ".prism", "brand", brand);
+  if (!fs.existsSync(path.join(out, "prism.css"))) await kit.runKit(ws, ["resolve", brand, "--out", path.join(".prism", "brand", brand)]).catch(() => {});
+  const css = fs.existsSync(path.join(out, "prism.css")) ? skinCss(ws, path.join(out, "prism.css")) : "";
+  skins.set(key, css);
+  return css;
+}
+// Real QR codes for the board's QR placeholders, drawn by the kit's own generator.
+function qrCodes(root) {
+  const out = {};
+  let qr;
+  try { qr = require(path.join(require("./lib/kit").kitSource(kit.plugin()), "qr.js")); } catch { return out; }
+  for (const m of String(root).matchAll(/QR: (https?:\/\/[^<\s]+)/g)) { try { out[m[1]] = qr.svg(m[1]); } catch { /* not encodable */ } }
+  return out;
+}
+
 // ---- boards, their thumbnails and previews --------------------------------------------------------------------------------
 // A picture of a board for the library and format cards, drawn off screen with scripts off.
 async function boardThumb(slug, name) {
   const b = B.load(ws, slug, name);
   if (!b.exists) return null;
-  const clean = String(b.root).replace(/<script[\s\S]*?<\/script>/gi, "").replace(/\son\w+="[^"]*"/gi, "");
+  const dir = pieceDir(slug);
+  const qr = qrCodes(b.root);
+  let root = String(b.root).replace(/<script[\s\S]*?<\/script>/gi, "").replace(/\son\w+="[^"]*"/gi, "");
+  root = root.replace(/(<div data-image="(images\/[^"]+)"[^>]*>)/g, (m, open, src) => fs.existsSync(path.join(dir, "formats", src)) ? `${open}<img src="pfile://ws/${encodeURIComponent(slug)}/formats/${src.split("/").map(encodeURIComponent).join("/")}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover">` : m);
+  root = root.replace(/(<div[^>]*class="wimg"[^>]*>)<span[^>]*>QR: (https?:\/\/[^<]+)<\/span>|(<div[^>]*class="wimg"[^>]*>)QR: (https?:\/\/[^<]+)/g, (m, o1, u1, o2, u2) => { const svg = qr[u1 || u2]; return svg ? `${o1 || o2}${svg}` : m; });
+  // The same block kinds design mode marks, so the thumbnail is drawn in the brand the same way.
+  root = root.replace(/<div data-block="([^"]+)"([^>]*)><span data-wire-tag="[^"]*" class="wt">([a-z-]+)/g, (m, id, rest, kind) => m.replace(`data-block="${id}"`, `data-block="${id}" data-studio-kind="${kind}"`));
+  root = root.replace(/(<div[^>]*class="wimg"[^>]*)(>\s*Chart)/g, "$1 data-studio-chart$2");
+  const skin = await skinFor(slug).catch(() => "");
   const h = Math.min(b.height, Math.round(b.width * 1.3));
+  const tmp = path.join(dir, ".prism", "studio", "thumbs", "_board.html");
+  fs.mkdirSync(path.dirname(tmp), { recursive: true });
+  fs.writeFileSync(tmp, `<!doctype html><html><head><meta charset="utf-8"><style>${b.style}</style><style>${skin}</style><style>.wlayout{display:none}html,body{overflow:hidden}::-webkit-scrollbar{display:none}.wt,.wurl{display:none!important}.wimg svg{width:100%;height:100%}</style></head><body>${root}</body></html>`);
   const w = new BrowserWindow({ show: false, width: b.width, height: h, webPreferences: { offscreen: true, sandbox: true, javascript: false } });
   try {
-    await w.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(`<!doctype html><html><head><meta charset="utf-8"><style>${b.style}</style><style>.wlayout{display:none}html,body{background:#fff;overflow:hidden}::-webkit-scrollbar{display:none}</style></head><body>${clean}</body></html>`));
-    await new Promise(r => setTimeout(r, 120));
+    await w.loadURL(`pfile://ws/${encodeURIComponent(slug)}/.prism/studio/thumbs/_board.html`);
+    await new Promise(r => setTimeout(r, 250));
     const img = (await w.webContents.capturePage()).resize({ width: 520 });
-    const out = path.join(pieceDir(slug), ".prism", "studio", "thumbs", `${name}.png`);
-    fs.mkdirSync(path.dirname(out), { recursive: true });
+    const out = path.join(dir, ".prism", "studio", "thumbs", `${name}.png`);
     fs.writeFileSync(out, img.toPNG());
     return out;
-  } finally { w.destroy(); }
+  } finally { w.destroy(); fs.rmSync(tmp, { force: true }); }
 }
 async function refreshBoards(slug, names, onLine) {
   const list = await kit.boards(ws, slug, names, onLine);
@@ -112,12 +155,17 @@ async function applyWording(slug, name, items, snapId) {
     for (const [f, t] of Object.entries(r.changes)) { files[f] = t; touched.add(f); }
     applied.push({ block, was: r.edit.oldSpan, now: r.edit.newSpan, files: Object.keys(r.changes) });
   }
+  // Approved words changed in design mode are a revision: the version goes up and the change is recorded.
+  if (touched.has("content.md") && /^status:\s*approved/m.test(files["content.md"])) {
+    const note = applied.map(a => `${a.was.trim() ? `"${a.was.trim().slice(0, 60)}" to ` : "added "}"${a.now.trim().slice(0, 80)}"`).join("; ") + ` (in the ${name})`;
+    files["content.md"] = Bk.recordChange(files["content.md"], note).text;
+  }
   for (const f of touched) fs.writeFileSync(path.join(dir, f), files[f]);
   for (const f of touched) {
     const was = path.join(H.histDir(dir), snapId, f);
     if (fs.existsSync(was)) await kit.runKit(ws, ["vet", f, "--was", path.relative(dir, was), "--fix"], { cwd: dir }).catch(() => {});
   }
-  if (applied.length) appendLog(slug, `design-mode wording in ${name} (${applied.map(a => `"${a.was.trim() || "…"}" → "${a.now.trim()}"`).join("; ")}), in ${[...touched].join(", ")}`);
+  if (applied.length) appendLog(slug, `Retyped words in the ${name} in design mode: now ${applied.map(a => `"${a.now.trim().slice(0, 120)}"`).join("; ")}${touched.has("content.md") ? " (the approved words too)" : ""}`);
   if (pending.length) writePending(slug, [...readPending(slug).filter(p => p.format !== name), ...pending]);
   return { applied, pending, touched: [...touched] };
 }
@@ -138,7 +186,7 @@ async function changeFormat(slug, name, label, fn) {
   const next = fn(readF(file));
   if (next && next.needs) return { ok: false, needs: next.needs };
   fs.writeFileSync(file, typeof next === "string" ? next : next.text);
-  appendLog(slug, `design mode, ${name}: ${label.replace(/^Before /, "")}`);
+  { const l = label.replace(/^Before:?\s*/i, ""); appendLog(slug, `${l.charAt(0).toUpperCase() + l.slice(1)} in the ${name}, in design mode`); }
   await refreshBoards(slug, [name]);
   previewSoon(slug, name);
   return { ok: true, snapshot: snap };
@@ -293,7 +341,11 @@ const handlers = {
     return { ok: true, slug };
   }),
   "board:build": (_e, slug, names) => refreshBoards(slug, names),
-  "board:load": (_e, slug, name) => B.load(need(), slug, name),
+  "board:load": async (_e, slug, name) => {
+    const b = B.load(need(), slug, name);
+    if (b.exists) { b.skin = await skinFor(slug).catch(() => ""); b.qr = qrCodes(b.root); }
+    return b;
+  },
   "board:save": async (_e, slug, name, root, opts = {}) => {
     const dir = pieceDir(slug);
     const snap = H.snapshot(dir, opts.label || `Before design edits to ${name}`, "design");
@@ -365,10 +417,12 @@ const handlers = {
   "export:run": (_e, slug, names, dest, opts = {}) => task(`Export ${names.length === 1 ? names[0] : `${names.length} formats`}`, slug, async onLine => {
     exportDests.add(dest);
     const r = await kit.exportTo(need(), slug, names, dest, opts, onLine);
-    if (r.ok) appendLog(slug, `exported ${names.join(", ")} to ${dest}`);
+    if (r.ok) appendLog(slug, `Exported the ${names.join(", ")} to the folder "${path.basename(dest)}"`);
     return r;
   }),
   "piece:duplicate": (_e, slug) => W.duplicatePiece(need(), slug),
+  "piece:rename": (_e, slug, name) => W.renamePiece(need(), slug, name),
+  "export:defaultDest": (_e, slug) => path.join(app.getPath("documents"), "Prism exports", W.pieceDetail(need(), slug).title.replace(/[\\/:*?"<>|]+/g, "").slice(0, 80)),
   "piece:trash": async (_e, slug) => { const dir = pieceDir(slug); await shell.trashItem(dir); W.updateOrg(ws, { type: "forget", slug }); return true; },
   "words:flag": (_e, slug, n, action) => {
     const dir = pieceDir(slug), f = path.join(dir, "content.md");
@@ -381,7 +435,7 @@ const handlers = {
     });
     if (!done) throw new Error("That flag isn't in the words any more.");
     fs.writeFileSync(f, text.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n"));
-    appendLog(slug, `${action === "cut" ? "cut" : "kept"} the sentence the reviewer flagged (check ${n})`);
+    appendLog(slug, `${action === "cut" ? "Cut" : "Kept"} a sentence the reviewer flagged`);
     return true;
   },
   "words:edit": (_e, slug, start, end, textIn) => {
@@ -391,7 +445,7 @@ const handlers = {
     H.snapshot(dir, "Before editing a paragraph of the words", "words");
     lines.splice(start, end - start, ...String(textIn).replace(/\r\n/g, "\n").trim().split("\n"));
     fs.writeFileSync(f, lines.join("\n"));
-    appendLog(slug, "edited a paragraph of the words in Studio");
+    appendLog(slug, "Edited a paragraph of the words");
     return true;
   },
   "ws:sample": async () => {
@@ -495,10 +549,14 @@ app.whenReady().then(() => {
     return net.fetch(url.pathToFileURL(abs).toString());
   });
   // Files of the open workspace, for pictures and previews in the UI: pfile://ws/<path in the workspace>.
-  protocol.handle("pfile", req => {
+  protocol.handle("pfile", async req => {
     try {
       const rel = decodeURIComponent(new URL(req.url).pathname).replace(/^\/+/, "");
-      return net.fetch(url.pathToFileURL(W.inside(need(), rel)).toString());
+      const r = await net.fetch(url.pathToFileURL(W.inside(need(), rel)).toString());
+      const headers = new Headers(r.headers);
+      headers.set("access-control-allow-origin", "*");
+      if (/\.ttf$/i.test(rel)) headers.set("content-type", "font/ttf");
+      return new Response(r.body, { status: r.status, headers });
     } catch { return new Response("Not found", { status: 404 }); }
   });
   ipcMain.handle("app:open-path", (_e, p) => openAny(p));

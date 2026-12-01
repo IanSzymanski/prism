@@ -8,7 +8,7 @@ const CALLS = new Set([
   "kit:sample", "board:build", "board:load", "board:save", "board:variant", "board:variants", "board:front", "board:page",
   "board:layout", "board:image", "board:pending", "board:pendingClear", "preview:get", "preview:build", "history:list",
   "history:changes", "history:restore", "export:choose", "export:run", "piece:duplicate", "piece:trash", "words:flag",
-  "words:edit", "ws:sample", "claude:undo", "kit:layouts", "export:reveal", "claude:status", "claude:send", "claude:stop", "claude:running", "claude:handoff",
+  "words:edit", "ws:sample", "claude:undo", "kit:layouts", "export:reveal", "piece:rename", "export:defaultDest", "claude:status", "claude:send", "claude:stop", "claude:running", "claude:handoff",
   "clipboard:write", "settings:set", "open:external",
 ]);
 const EVENTS = new Set(["ws:changed", "task", "claude", "menu", "toast", "focus", "open-path", "preview"]);
