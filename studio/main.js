@@ -78,6 +78,9 @@ async function boardThumb(slug, name) {
   // The same block kinds design mode marks, so the thumbnail is drawn in the brand the same way.
   root = root.replace(/<div data-block="([^"]+)"([^>]*)><span data-wire-tag="[^"]*" class="wt">([a-z-]+)/g, (m, id, rest, kind) => m.replace(`data-block="${id}"`, `data-block="${id}" data-studio-kind="${kind}"`));
   root = root.replace(/(<div[^>]*class="wimg"[^>]*)(>\s*Chart)/g, "$1 data-studio-chart$2");
+  { const m = k => (new RegExp(`<p class="wmeta-${k}">([\\s\\S]*?)</p>`).exec(root) || [])[1] || "";
+    const sts = `<div data-studio-photo="" class="sts"><i class="sts-logo"></i>${m("e") ? `<span class="sts-e">${m("e")}</span>` : ""}<div class="sts-t">${m("t")}</div>${m("s") ? `<p class="sts-s">${m("s")}</p>` : ""}</div>`;
+    root = root.replace(/<div class="wfi"([^>]*)>(<span data-wire-tag="" class="wfl">[^<]*<\/span><div class="wfz"><span data-wire-tag="" class="wfl"[^>]*>Title slide)/g, (x, a, rest) => `<div class="wfi" data-studio-kind="title-slide"${a}>${sts}${rest}`); }
   const skin = await skinFor(slug).catch(() => "");
   const h = Math.min(b.height, Math.round(b.width * 1.3));
   const tmp = path.join(dir, ".prism", "studio", "thumbs", "_board.html");

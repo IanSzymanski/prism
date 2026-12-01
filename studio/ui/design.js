@@ -183,6 +183,18 @@ export async function openDesign(ctx, slug, wanted) {
         box.lastElementChild.setAttribute("data-studio-photo", "");
       } else if (/^Chart/i.test(t)) box.setAttribute("data-studio-chart", "");
     });
+    // A deck's title slide is drawn from the piece's title, eyebrow and subtitle, the way the deck builds it.
+    D.root.querySelectorAll(".wfi").forEach(fi => {
+      const ph = fi.querySelector(":scope > .wfz > .wfl");
+      if (!ph || !/^Title slide/i.test(ph.textContent) || fi.querySelector(":scope > [data-studio-photo]")) return;
+      const t = D.root.querySelector(".wmeta-t"), e = D.root.querySelector(".wmeta-e"), sub = D.root.querySelector(".wmeta-s");
+      fi.setAttribute("data-studio-kind", "title-slide");
+      const d = D.doc.createElement("div");
+      d.setAttribute("data-studio-photo", "");
+      d.className = "sts";
+      d.innerHTML = `<i class="sts-logo"></i>${e ? `<span class="sts-e">${esc(e.textContent)}</span>` : ""}<div class="sts-t">${t ? t.innerHTML : ""}</div>${sub ? `<p class="sts-s">${esc(sub.textContent)}</p>` : ""}`;
+      fi.prepend(d);
+    });
     // What kind of block each one is (stats, steps, checks…), from its label, so the brand skin can draw it the way the
     // real file does. Studio-only: stripped before the board is saved.
     D.root.querySelectorAll("[data-block]").forEach(b => {
