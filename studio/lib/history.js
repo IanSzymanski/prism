@@ -20,6 +20,9 @@ function snapshot(dir, label, kind = "edit") {
   const id = at.toISOString().replace(/[-:.TZ]/g, "").slice(0, 17) + String(++seq % 100).padStart(2, "0");
   const to = path.join(histDir(dir), id);
   const files = tracked(dir);
+  // The version's own folder first: a piece with nothing drafted yet (only its material) still gets a version, the one
+  // to go back to from its first draft, and holds no files.
+  fs.mkdirSync(to, { recursive: true });
   for (const f of files) { fs.mkdirSync(path.dirname(path.join(to, f)), { recursive: true }); fs.copyFileSync(path.join(dir, f), path.join(to, f)); }
   const version = +(/^version:\s*v?(\d+)/m.exec(read(path.join(dir, "content.md")) || "") || [])[1] || null;
   fs.writeFileSync(path.join(to, "meta.json"), JSON.stringify({ id, label, kind, at: at.toISOString(), files, version }, null, 1));

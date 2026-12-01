@@ -405,6 +405,22 @@ test("named versions outlive the automatic ones", () => {
   assert.equal(H.list(dir).filter(h => h.kind !== "named").length, 60);
 });
 
+test("a piece with nothing drafted yet still gets a version before Claude's first turn, and going back to it undoes the draft", () => {
+  const H = require("../lib/history");
+  const ws = W.createWorkspace(tmp());
+  const slug = W.createPiece(ws, { title: "Barrier to entry", notes: "Only material so far." });
+  const dir = path.join(ws, slug);
+  assert.deepEqual(H.tracked(dir), [], "no words, claims or formats yet");
+  const id = H.snapshot(dir, "Before: draft this", "claude");
+  assert.ok(fs.existsSync(path.join(H.histDir(dir), id, "meta.json")), "the version is written even with no files to copy");
+  assert.deepEqual(H.list(dir).find(h => h.id === id).files, []);
+  fs.writeFileSync(path.join(dir, "content.md"), "---\ntitle: Barrier\n---\n\nDraft.\n");
+  fs.writeFileSync(path.join(dir, "formats", "sheet.md"), "---\ntitle: Barrier\n---\n\nDraft.\n");
+  H.restore(dir, id);
+  assert.ok(!fs.existsSync(path.join(dir, "formats", "sheet.md")), "a format made after it is set aside");
+  assert.ok(H.list(dir).some(h => h.kind === "restore" && h.files.includes("content.md")), "and the draft is kept in the safety copy");
+});
+
 test("a re-export moves the format's earlier files to Superseded and copies only this build's files", { skip: !kitReady && "no kit tools here", timeout: 600000 }, async () => {
   const s = sampleWorkspace();
   const kit = new K.Kit({ settings: {} });
