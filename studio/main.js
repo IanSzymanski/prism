@@ -12,6 +12,7 @@ const Cm = require("./lib/comments");
 const T = require("./lib/textedit");
 const Bk = require("./lib/blocks");
 const { skinCss } = require("./lib/skin");
+const Cv = require("./lib/canvas");
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -556,6 +557,8 @@ const handlers = {
   },
   "board:pending": (_e, slug) => readPending(slug),
   "board:pendingClear": (_e, slug, format) => { writePending(slug, format ? readPending(slug).filter(p => p.format !== format) : []); return true; },
+  // The live design canvas: the page as the latest preview build wrote it, ready for the design view.
+  "canvas:load": (_e, slug, name) => Cv.load(need(), pieceDir(slug), name),
   "preview:get": (_e, slug, name) => previewInfo(slug, name),
   "preview:build": (_e, slug, name) => { previewSoon(slug, name); return true; },
   "history:list": (_e, slug) => H.list(pieceDir(slug)),

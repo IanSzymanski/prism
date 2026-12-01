@@ -34,6 +34,24 @@ export async function openPdf(url) {
 // Let a document's worker and memory go.
 export function closePdf(pdf) { try { if (pdf && pdf.doc) pdf.doc.destroy(); } catch { /* already gone */ } }
 
+// Where each box of a live-canvas page landed (the kit's marks.js anchors every block-level box, and Chromium writes a
+// named destination for each): { id: [page index, offset from the top of that page's content area, in layout pixels] }.
+// A destination's y is the page height less the offset at 0.75 pt per pixel, whatever the print scale.
+export async function destinations(pdf) {
+  if (!pdf || !pdf.doc) return {};
+  let all;
+  try { all = await pdf.doc.getDestinations(); } catch { return {}; }
+  const byRef = new Map(pdf.pages.map((p, i) => [p.page.ref && `${p.page.ref.num}:${p.page.ref.gen}`, i]));
+  const out = {};
+  for (const [name, d] of Object.entries(all || {})) {
+    if (!Array.isArray(d) || !d[0] || typeof d[3] !== "number") continue;
+    const i = byRef.get(`${d[0].num}:${d[0].gen}`);
+    if (i == null) continue;
+    out[name] = [i, Math.max(0, (pdf.pages[i].base.height - d[3]) / 0.75)];
+  }
+  return out;
+}
+
 // Where a piece of text is: the page it starts on and the place on that page, searching from a cursor onwards first, so
 // blocks are found in reading order even when two of them start with the same words.
 export function locate(pdf, text, from = { page: 0, at: 0 }) {
@@ -107,7 +125,9 @@ export async function renderPages(pdf, host, { width, gap = 18 } = {}) {
     fig.append(canvas, cap);
     host.append(fig);
     frames.push({ fig, scale });
-    await pg.page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
+    // A newer build replaces the document while its pages are still being drawn: the drawing is cancelled, not an error.
+    try { await pg.page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise; }
+    catch (e) { if (/Cancel|destroyed|Transport/i.test(`${e && e.name} ${e && e.message}`)) return frames; throw e; }
   }
   return frames;
 }

@@ -83,6 +83,7 @@ bash plugin/prism/skills/prism-produce/kit/sync.sh .prism-kit
 bash .prism-kit/run.sh sheet fixtures/sheet-paperwork-brief.md out/brief.pdf      # --print adds the white print copy
 bash .prism-kit/run.sh sheet fixtures/brochure.md out/brochure.pdf
 bash .prism-kit/run.sh sheet fixtures/5x7.md out/card.pdf
+bash .prism-kit/run.sh sheet fixtures/sheet-paperwork-brief.md out/brief.pdf --canvas out/brief.canvas.html   # also the live canvas (Studio)
 bash .prism-kit/run.sh deck fixtures/deck.md out/deck.pptx
 bash .prism-kit/run.sh social fixtures/carousel.md out/carousel                  # also social.md, stories.md, email.md
 bash .prism-kit/run.sh blog fixtures/blog.md out/blog
@@ -109,6 +110,7 @@ The other `run.sh` commands:
 | `fonts` | The PowerPoint font pack sent with a deck |
 | `tag` | The naming rule for exported files (`<slug>-<output>-v<version>`) |
 | `wire`, `wire-diff` | Design mode: boards and canvas, then reading edits back into the Markdown |
+| `sheet … --canvas`, `social … --canvas` | Prism Studio's live canvas (`marks.js`, `prism-marks.lua`): the page as built, written next to the output, with every top-level block of the format file tagged with its board id (`data-pb`, and `data-pi` for a fenced div's items) and the page's geometry in `<meta name="prism-canvas">`. A sheet's PDF also gets a named destination for every block-level box (its page and its offset there), which is where Studio draws the page breaks. The marks are HTML comments while pandoc's filters and the in-page steps run, so the page lays out exactly as without them; delivered files never ask for a canvas (`tests/canvas.test.js` compares them pixel for pixel) |
 | `state` | A piece's state between sessions: canvas, versions, exports, co-op owner and invitees |
 | `exports` | The Exports page for co-op invitees |
 | `packages` | List, use, check, claim-check and zip packages |
@@ -146,12 +148,13 @@ node tests/web.test.js                 # website pages: sections and sides, the 
 node tests/social-checks.test.js       # posts and carousels: counters, point numbers, the thread, the vivid ground, the word, layout, color, photo and stat checks
 python3 tests/assets.test.py           # focal points, crop markup, the brand image library, photo metadata
 python3 tests/wire.test.py             # design mode: boards, canvas, read-back, state, co-op, website page sides
+node tests/canvas.test.js              # Studio's live canvas: every board block tagged on the real page, the sheet's page geometry and PDF destinations, delivered files unchanged
 python3 tests/tutorial.test.py         # the tutorial and walkthrough still describe every command, format, skill and stage; samples complete
 python3 tests/readme.test.py           # DEVELOPING.md still names every run.sh command and test suite; README.md points here; agent copies match
 python3 tests/core-brand-free.test.py  # no brand is named in core; defaults come from the profiles
 ```
 
-**Prism Studio** (`studio/`) has its own suites: `npm test` (the library, including a real board read-back and sheet build through the kit) and `xvfb-run -a npm run test:e2e` (the app driven end to end). Studio reads what the kit writes (`wire/<format>/wire.json`'s `sourceHash`, `.prism/state.json`, `run.sh tag`, `wire-diff`'s report lines), so a change to those keeps `studio/lib` in step; `.github/workflows/studio.yml` runs both on every pull request that touches `studio/` or `plugin/`.
+**Prism Studio** (`studio/`) has its own suites: `npm test` (the library, including a real board read-back and sheet build through the kit) and `xvfb-run -a npm run test:e2e` (the app driven end to end). Studio reads what the kit writes (`wire/<format>/wire.json`'s `sourceHash`, `.prism/state.json`, `run.sh tag`, `wire-diff`'s report lines, and the live canvas: `marks.js`'s block ids, which must stay the board's, its `prism-canvas` geometry and the sheet PDF's named destinations), so a change to those keeps `studio/lib` and `studio/ui/live.js` in step; `.github/workflows/studio.yml` runs both on every pull request that touches `studio/` or `plugin/`.
 
 **CI** (`.github/workflows/ci.yml`) runs every suite on each pull request and push to main, with the kit set up as a workspace would (`run.sh setup all`); the website illustration suite and the check of core blocks with WordPress's own block library (`PRISM_WP_MODULES`) run nightly and from **Actions > CI > Run workflow**.
 

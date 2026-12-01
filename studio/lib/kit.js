@@ -170,12 +170,15 @@ class Kit {
     const abs = path.join(dir, rel);
     if (kind !== "sheet") fs.rmSync(abs, { recursive: true, force: true });
     fs.mkdirSync(path.dirname(abs), { recursive: true });
-    const r = await this.runKit(ws, [kind, `formats/${name}.md`, rel], { cwd: dir, onLine });
+    // Sheets, brochures, cards and posts also write the live design canvas: the page as built, each block tagged with its
+    // board id (the kit's marks.js), which design mode shows and edits.
+    const canvas = kind === "sheet" || kind === "social" ? `.prism/studio/preview/${name}.canvas.html` : null;
+    const r = await this.runKit(ws, [kind, `formats/${name}.md`, rel, ...(canvas ? ["--canvas", canvas] : [])], { cwd: dir, onLine });
     if (r.code !== 0) return { ok: false, kind, error: r.lines.map(l => l.text).filter(t => t.trim()).slice(-6).join("\n") };
     const warnings = r.lines.map(l => l.text.trim()).filter(t => /warn|overflow|cut off|too long|orphan|widow|low resolution|missing image|doesn't fit|does not fit|empty/i.test(t) && !/^wrote /.test(t)).map(t => t.replace(/^\[\w+\]\s*/, ""));
     const pages = +((/\((\d+) pages?\)/.exec(r.text) || [])[1] || 0) || null;
     const files = kind === "sheet" ? [rel] : (fs.existsSync(abs) ? fs.readdirSync(abs).filter(f => /\.(png|html)$/i.test(f) && !/preview|-dark\.png$/i.test(f)).sort().map(f => `${rel}/${f}`) : []);
-    return { ok: true, kind, files, at: Date.now(), warnings, pages };
+    return { ok: true, kind, files, at: Date.now(), warnings, pages, canvas: canvas && fs.existsSync(path.join(dir, canvas)) ? canvas : null };
   }
 
   // Export: build and verify each chosen format (which records the export, as the produce skill does), add the white

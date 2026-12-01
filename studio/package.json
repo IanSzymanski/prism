@@ -1,7 +1,7 @@
 {
   "name": "prism-studio",
   "productName": "Prism Studio",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "A desktop home for Prism pieces: make them with Claude, keep them as local files, organize them, open design mode and build every output with the Prism kit.",
   "main": "main.js",
   "private": true,

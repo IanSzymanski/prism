@@ -41,7 +41,9 @@ The first build of each output type installs what that type needs (Chromium, the
 
 **Claude.** The panel on the right is one conversation per piece, kept in `<piece>/.prism/`. Studio runs Claude Code in the workspace with the Prism plugin it ships, so the usual Prism requests work: "approve the draft", "produce a sheet and a deck", "make it shorter", "done". Without Claude Code, **Copy for Cowork** copies the message with where the piece is; paste it into a Cowork task with the workspace folder selected.
 
-**Design mode.** Each format's design-mode board (the kit's wireframe, the same one the Claude Design canvas shows) opens in Studio. Click a block to select it, double-click its words to retype them, drag blocks on the board or in the outline to reorder them, Delete removes one, ⌘Z or Ctrl+Z undoes. **Save changes** puts the board through the kit's read-back (`wire-diff`): moves and removals go straight into the format file and are vetted, and wording, link and added-block changes are listed for Claude, with **Send to Claude** or **Copy for Cowork**. A piece that already has a Claude Design canvas also has **Claude Design**, which opens it on claude.ai.
+**Design mode.** Sheets, brochures, 5x7 cards and posts (social, stories, carousels, email headers) are designed on the real page: the page exactly as the kit builds it, in the brand's fonts and colours, with the real photos, charts, icons, QR codes and masthead, and a sheet laid out on its sheets of paper where the PDF breaks it, with its footer line and page numbers. Decks, HTML emails, blog posts, website pages and illustrations show the kit's design-mode board (the wireframe the Claude Design canvas shows) in the brand's type and colour, and so does any format while its page is first being built. Click a block to select it, click again to select an item inside it, double-click words to retype them, drag blocks on the page or in Layers to reorder them, Delete removes one, ⌘Z or Ctrl+Z undoes. Every change saves on its own through the kit's read-back (`wire-diff`): moves and removals go into the format file and are vetted, retyped words go into the format file, the approved words and every other format that carries them (numbers wait for Prism's number check), and the page rebuilds in a second or two. Split shows the real PDF beside the page; Preview shows it alone. A piece that already has a Claude Design canvas also has **Claude Design**, which opens it on claude.ai.
+
+The real page is the kit's own: each preview build of a sheet or post also writes `.prism/studio/preview/<format>.canvas.html` (`--canvas`, the kit's `marks.js`), the page as built with every block tagged with its design-mode board id, and the sheet's PDF records where each box landed (named destinations), which is where Studio draws the page breaks. The board stays underneath as the model: an edit on the page is made on the board too, and the board is what the read-back reads, so design mode on the page and on the board save the same way.
 
 **Builds.** **Build** (one format) or **Build all** runs the kit as Prism does: the build (with its number check), `verify`, the export record, and a preview for page formats. Films are made in Claude Motion, so Studio doesn't build them.
 
@@ -69,9 +71,10 @@ npm run icons                   # redraw build/icon.png
 | `lib/workspace.js` | Pieces, their stage, organization, search, new pieces, imports, finding Prism folders |
 | `lib/kit.js` | The kit: sync into the workspace, builds, boards, read-back |
 | `lib/board.js` | Design-mode boards: reading them, and splicing an edited board back into its wrapper |
+| `lib/canvas.js` | The live canvas: the page a preview build wrote, its stylesheets inlined and its files served from the workspace |
 | `lib/claude.js` | Claude Code: the command, its stream as events, one session per piece, the Cowork handoff |
 | `lib/env.js` | Finding bash, node, python3, pandoc and claude (a Mac app gets the login shell's PATH) |
-| `ui/` | The window: `app.js` (library, piece, Claude, dialogs), `design.js` (design mode), `md.js`, Prism's fonts and Phosphor icons with their licenses |
+| `ui/` | The window: `app.js` (library, piece, Claude, dialogs), `design.js` (design mode), `live.js` (the real page: print rules, paper pages from the PDF's breaks, blocks and items), `transfer.js` (words retyped on the page placed on the board), `md.js`, Prism's fonts and Phosphor icons with their licenses |
 | `test/` | `lib.test.js` (node:test) and `e2e.js` (Playwright's Electron driver) |
 
 The renderer runs sandboxed with no Node access; it reaches files only through `preload.js`, and the `pfile:` scheme serves only files inside the open workspace.
@@ -80,4 +83,5 @@ The renderer runs sandboxed with no Node access; it reaches files only through `
 
 - Installers aren't signed or notarized, and there's no auto-update.
 - Studio is tested on Linux here and in CI; the Mac and Windows builds are made in CI but haven't been tried on those machines yet. On Windows the kit runs through Git Bash.
-- Photos show as grey boxes on design-mode boards (as on a canvas without uploaded photos); the built files have them.
+- Formats designed on the board (decks, HTML emails, blog posts, website pages, illustrations) show photos as grey boxes there; the built files have them. Sheets, cards and posts show them on the real page.
+- On the real page, a move that takes a panel to another spread of a brochure, or an item moved inside a frame, shows once the page rebuilds (a second or two), not as it's dropped.

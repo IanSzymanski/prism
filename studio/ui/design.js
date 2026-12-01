@@ -1,11 +1,15 @@
-// Design mode in Studio: each format's layout on a canvas in the brand's own type and colour, with Layers on the left
-// (grouped into sections) and the design panel on the right, and the real built file beside it (Split) or alone
-// (Preview). Click selects, double-click retypes, drag (on the canvas or in Layers) reorders, and a heading carries its
-// section with it. Every change saves on its own through the kit's read-back: moves and removals into the format file,
-// wording into the approved words and every format that carries it, and the preview rebuilds. Undo steps back through
-// each save, and Checks flags layout problems the way a preflight does.
+// Design mode in Studio: each format on a canvas, with Layers on the left (grouped into sections) and the design panel on
+// the right, and the real built file beside it (Split) or alone (Preview). Sheets, brochures, cards and posts are edited
+// on the real page (live.js): the page exactly as the kit builds it, on paper pages where the PDF breaks them. Other
+// formats, and any format while its page is first being built, show the design-mode board in the brand's type and colour.
+// Either way the board is the model: every edit on the page is made on the board too, and saves through the kit's
+// read-back: moves and removals into the format file, wording into the approved words and every format that carries it,
+// and the page rebuilds. Click selects, double-click retypes, drag (on the canvas or in Layers) reorders, and a heading
+// carries its section with it. Undo steps back through each save, and Checks flags layout problems as a preflight does.
 import { pfile } from "./util.js";
-import { openPdf, closePdf, paginate, renderPages, locate, rectOf } from "./pdfview.js";
+import { openPdf, closePdf, paginate, renderPages, locate, rectOf, destinations } from "./pdfview.js";
+import { hasLive, clean, srcdoc, applyMedia, settle, tagMeta, blockEls, idOf, itemEls, paginate as pageUp, estimate, clearPages } from "./live.js";
+import { applyToElement } from "./transfer.js";
 
 const EDIT_CSS = `
 [data-wire-root]{margin:0 auto}
@@ -30,7 +34,25 @@ html,body{overflow:hidden}
 [data-studio-pin]{position:relative}
 [data-studio-pin]::after{content:attr(data-studio-pin);position:absolute;top:-8px;right:-34px;min-width:22px;height:22px;padding:0 6px;box-sizing:border-box;border-radius:11px 11px 11px 3px;background:#3b6fd8;color:#fff;font:600 11px/22px system-ui,sans-serif;text-align:center;box-shadow:0 2px 6px rgba(20,30,60,.3);z-index:6;pointer-events:none}
 `;
+// The real page's own marks: outlines and shadows only, so nothing an editor sees there moves the layout.
+const LIVE_EDIT_CSS = `
+:root{color-scheme:light}
+html,body{overflow:hidden}
+[data-pb]{cursor:default}
+[data-pb]:hover{outline:1px solid rgba(59,75,216,.45);outline-offset:4px}
+[data-studio-item]:hover{outline:1px dashed rgba(59,75,216,.5);outline-offset:2px}
+[data-studio-sel]{outline:2px solid #3b4bd8 !important;outline-offset:4px}
+[data-studio-sec]{outline:1px dashed #3b4bd8 !important;outline-offset:4px}
+[data-studio-drop=before]{box-shadow:0 -4px 0 #3b4bd8 !important}
+[data-studio-drop=after]{box-shadow:0 4px 0 #3b4bd8 !important}
+[data-studio-dragging]{opacity:.35}
+[contenteditable=true]{outline:2px solid #2a9d6f !important;outline-offset:2px;cursor:text;background:rgba(42,157,111,.06)}
+[data-studio-imgsel]{outline:2px solid #3b4bd8 !important;outline-offset:3px}
+[data-studio-flag]{box-shadow:0 0 0 3px #c47512 !important}
+`;
 const TEXT_SEL = "p,li,td,th,.wh,.wx,.wmeta-t,.wmeta-e,.wmeta-s,[data-url],.wbtn,figcaption,blockquote";
+// What can be retyped on the real page: the nearest of these around a double-click.
+const LIVE_TEXT = "p,li,h1,h2,h3,h4,h5,h6,td,th,figcaption,dt,dd,blockquote,.eyebrow,.cite,.note,a";
 const STUDIO_ATTRS = ["data-studio-pin", "data-studio-ground", "data-studio-hero", "data-studio-sheet", "data-studio-break", "data-studio-split", "data-studio-kind", "data-studio-sel", "data-studio-sec", "data-studio-drop", "data-studio-dragging", "data-studio-has-photo", "data-studio-imgsel", "data-studio-chart", "data-studio-qr", "data-studio-flag", "contenteditable", "draggable", "spellcheck"];
 const PAGE = { sheet: "Letter · 8.5 × 11 in", brochure: "Letter trifold · 11 × 8.5 in, two sides", "5x7": "Card · 5 × 7 in", deck: "Slides · 16:9", carousel: "Carousel panels", social: "Social posts", stories: "Stories · 9:16", story: "Stories · 9:16", email: "Email header images", "html-email": "Email · 600 px wide", blog: "Blog post", web: "Website page", illustration: "Website illustration" };
 const LAYOUT_ART = {
@@ -40,17 +62,6 @@ const LAYOUT_ART = {
   sidebar: '<rect x="4" y="4" width="26" height="6" rx="1.5"/><rect x="4" y="14" width="26" height="3" rx="1"/><rect x="4" y="20" width="24" height="3" rx="1"/><rect x="4" y="26" width="26" height="3" rx="1"/><rect x="33" y="4" width="11" height="38" rx="1.5" class="a"/>',
 };
 
-// A board as markup with nothing that could run: no script, frame or object elements, no on* handlers, no javascript: links.
-function clean(html) {
-  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, "text/html");
-  doc.querySelectorAll("script,iframe,object,embed,link,meta,base").forEach(e => e.remove());
-  doc.querySelectorAll("*").forEach(e => {
-    for (const a of [...e.attributes]) {
-      if (/^on/i.test(a.name) || (/^(href|src|xlink:href|action|formaction)$/i.test(a.name) && /^\s*javascript:/i.test(a.value))) e.removeAttribute(a.name);
-    }
-  });
-  return doc.body.innerHTML;
-}
 
 const clip = (s, n) => { s = String(s).replace(/\s+/g, " ").trim(); if (s.length <= n) return s; const cut = s.slice(0, n); return cut.slice(0, Math.max(cut.lastIndexOf(" "), n * 0.6)).replace(/[,.;:\s]+$/, "") + "…"; };
 
@@ -88,6 +99,7 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
     busy: false, again: false, timer: null, label: "", dragEl: null, mode: "edit", preview: null, layouts: [], page: null,
     pending: piece.pending || [], collapsed: new Set(), qr: {}, version: piece.version, grounds: {}, focus: {}, images: null,
     comments: piece.comments || [], showResolved: false,
+    view: "board", live: null, liveUndo: [], liveOrder: null, liveIds: null, liveLock: false, editing: null, art: null, stageFor: null,
   };
   const mod = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
   const fmtOf = n => fmts.find(f => f.name === n);
@@ -125,12 +137,15 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
   };
 
   // ---- loading a board --------------------------------------------------------------------------------------------------
-  async function load(name, { keepSel, keepScroll } = {}) {
-    if (D.name !== name) { D.undo = []; D.preview = null; D.collapsed = new Set(); }
+  async function load(name, { keepSel, keepScroll, remap } = {}) {
+    if (D.name !== name) { D.undo = []; D.liveUndo = []; D.preview = null; D.collapsed = new Set(); }
     D.name = name; D.sel = null; D.imgSel = null;
     view.querySelectorAll("#d-tabs button").forEach(b => b.classList.toggle("on", b.dataset.v === name));
     const stage = $("#d-stage");
     const scroll = keepScroll ? [stage.scrollLeft, stage.scrollTop] : null;
+    // Reloading the same format after a save keeps its stage, so the real page stays in view while it rebuilds.
+    const reuse = !!(keepScroll && D.stageFor === name && D.art && D.art.outer.isConnected);
+    if (!reuse) { D.live = null; D.liveUndo = []; D.view = "board"; D.stageFor = null; }
     if (!keepSel && !keepScroll) stage.innerHTML = `<div class="loading"><div style="display:grid;gap:10px;justify-items:center"><div class="spin"></div><span>Opening the ${esc(fmtOf(name).label.toLowerCase())}…</span></div></div>`;
     let board = await call("board:load", slug, name);
     if (!board.exists || board.status !== "fresh") {
@@ -147,21 +162,30 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
     frame.title = `${fmtOf(name).label} layout`;
     frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>${board.style}</style><style>${board.skin || ""}</style><style>${EDIT_CSS}</style></head><body>${clean(board.root)}</body></html>`;
     frame.style.width = D.w + "px"; frame.style.height = D.h + "px";
-    const wrap = document.createElement("div"); wrap.className = "frame"; wrap.append(frame);
-    const outer = document.createElement("div"); outer.className = "artboard";
-    const label = document.createElement("div"); label.className = "abl";
-    label.innerHTML = `<b>${esc(fmtOf(name).label)}</b><span>${esc(PAGE[name] || PAGE[fmtOf(name).kind] || fmtOf(name).describe)}</span>`;
-    const holder = document.createElement("div"); holder.className = "abh"; holder.append(wrap);
-    outer.append(label, holder);
-    stage.innerHTML = ""; stage.append(outer);
+    const wrap = document.createElement("div"); wrap.className = "frame board"; wrap.append(frame);
+    if (!reuse) {
+      const outer = document.createElement("div"); outer.className = "artboard";
+      const label = document.createElement("div"); label.className = "abl";
+      label.innerHTML = `<b>${esc(fmtOf(name).label)}</b><span>${esc(PAGE[name] || PAGE[fmtOf(name).kind] || fmtOf(name).describe)}</span>`;
+      const boardHolder = document.createElement("div"); boardHolder.className = "abh";
+      const liveHolder = document.createElement("div"); liveHolder.className = "abh live"; liveHolder.hidden = true;
+      const pillEl = document.createElement("div"); pillEl.className = "livepill"; pillEl.hidden = true;
+      outer.append(label, pillEl, boardHolder, liveHolder);
+      stage.innerHTML = ""; stage.append(outer);
+      D.art = { outer, label, boardHolder, liveHolder, pill: pillEl };
+      D.stageFor = name;
+    }
+    D.art.boardHolder.replaceChildren(wrap);
     await new Promise(r => frame.addEventListener("load", r, { once: true }));
     D.doc = frame.contentDocument; D.root = D.doc.querySelector("[data-wire-root]");
-    D.frame = frame; D.wrap = wrap; D.holder = holder;
+    D.frame = frame; D.wrap = wrap; D.holder = D.art.boardHolder;
     decorate();
     D.original = serialize();
     wireUp();
+    if (hasLive(fmtOf(name).kind)) await liveFor(name, { reuse, remap });
+    else showView("board");
     fit();
-    if (D.doc.fonts) D.doc.fonts.ready.then(() => fit(D.autoFit ? "fit" : D.zoom));
+    if (D.doc.fonts) D.doc.fonts.ready.then(() => { if (D.view === "board") fit(D.autoFit ? "fit" : D.zoom); });
     if (scroll) { stage.scrollLeft = scroll[0]; stage.scrollTop = scroll[1]; }
     if (keepSel) { const el = D.root.querySelector(`[data-block="${CSS.escape(keepSel)}"]`) || D.root.querySelector(`[data-item="${CSS.escape(keepSel)}"]`); if (el) select(el); }
     if (!D.busy) status("saved", "All changes saved");
@@ -242,21 +266,338 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
     });
   }
 
+  // The view on the stage: the real page when it's showing, else the board. `unit` is the page's own scale (a sheet lays
+  // out 1/0.9 wider than its paper and prints at 90%), so 100% is the paper's real size.
+  function shown() {
+    if (D.view === "live" && D.live) return D.live;
+    return D.frame ? { frame: D.frame, wrap: D.wrap, holder: D.holder, doc: D.doc, unit: 1, size: () => ({ w: Math.max(D.w, D.root ? D.root.scrollWidth : D.w), h: Math.max(D.h, D.doc ? D.doc.documentElement.scrollHeight : D.h) }) } : null;
+  }
   function fit(z) {
     const stage = $("#d-stage");
-    if (!D.frame) return;
-    const avail = stage.clientWidth - 80;
-    if (z === "fit" || (D.zoom == null && z === undefined)) { D.zoom = Math.max(0.2, Math.min(1, avail / D.w)); D.autoFit = true; }
-    else if (typeof z === "number") { D.zoom = Math.max(0.2, Math.min(3, z)); D.autoFit = false; }
-    const h = Math.max(D.h, D.doc ? D.doc.documentElement.scrollHeight : D.h);
-    const w = Math.max(D.w, D.root ? D.root.scrollWidth : D.w);
-    if (w > D.w && (z === "fit" || z === undefined)) D.zoom = Math.max(0.2, Math.min(D.zoom, avail / w));
-    D.frame.style.height = h + "px"; D.frame.style.width = w + "px";
-    stage.classList.toggle("fitted", !!D.autoFit);
-    D.wrap.style.transform = `scale(${D.zoom})`;
-    D.wrap.style.width = w + "px";
-    D.holder.style.width = w * D.zoom + "px"; D.holder.style.height = h * D.zoom + "px";
+    const V = shown();
+    if (!V) return;
+    const avail = stage.clientWidth - 80, { w, h } = V.size(), u = V.unit || 1, base = V === D.live ? w : D.w;
+    if (z === "fit" || (D.zoom == null && z === undefined)) {
+      D.zoom = Math.max(0.2, Math.min(1, avail / (base * u)));
+      // A strip wider than the stage can show (a carousel's panels side by side) fits its height and scrolls sideways.
+      if (V === D.live && w * u * D.zoom > avail + 1) D.zoom = Math.max(0.1, Math.min(1, (stage.clientHeight - 110) / (h * u)));
+      D.autoFit = true;
+    }
+    else if (typeof z === "number") { D.zoom = Math.max(0.1, Math.min(3, z)); D.autoFit = false; }
+    if (w > base && (z === "fit" || z === undefined)) D.zoom = Math.max(0.2, Math.min(D.zoom, avail / (w * u)));
+    const s = D.zoom * u;
+    V.frame.style.height = h + "px"; V.frame.style.width = w + "px";
+    stage.classList.toggle("fitted", !!D.autoFit && w * s <= avail + 1);
+    // Wider than the stage: the label and the notice stay at the left edge in view, not centred over the whole strip.
+    if (D.art) for (const e of [D.art.label, D.art.pill]) e.classList.toggle("wide", w * s > avail + 1);
+    V.wrap.style.transform = `scale(${s})`;
+    V.wrap.style.width = w + "px";
+    V.holder.style.width = w * s + "px"; V.holder.style.height = h * s + "px";
     $("#d-zoom").innerHTML = `${Math.round(D.zoom * 100)}%${icon("caret-down", "sm")}`;
+    if (V === D.live) livePins();
+  }
+
+  // ---- the real page (live.js) ---------------------------------------------------------------------------------------
+  // The page for this format: shown when its build is up to date; kept (its blocks renumbered) while a save rebuilds it;
+  // else the board until the preview build brings it.
+  async function liveFor(name, { reuse, remap } = {}) {
+    const cv = await call("canvas:load", slug, name).catch(() => null);
+    D.needCanvas = !(cv && cv.exists && cv.fresh);
+    if (!D.needCanvas) { await mountLive(cv); return; }
+    if (reuse && D.live) { if (remap) remapLive(); else lockLive(true); pill("Updating the real page…"); return; }
+    showView("board");
+    pill(cv && cv.exists ? "Showing the layout sketch while the real page updates…" : "Showing the layout sketch while the real page builds…");
+  }
+  function showView(v) {
+    D.view = v === "live" && D.live ? "live" : "board";
+    if (!D.art) return;
+    D.art.boardHolder.hidden = D.view === "live";
+    D.art.liveHolder.hidden = D.view !== "live";
+  }
+  function pill(text, warn) { if (!D.art) return; D.art.pill.hidden = !text; D.art.pill.classList.toggle("warn", !!warn); D.art.pill.innerHTML = text ? `${warn ? icon("warning-circle", "sm") : '<span class="spin sm"></span>'}${esc(text)}` : ""; }
+  // While the page's blocks can't be trusted to match the board (a restore, a style change), it waits for its rebuild.
+  function lockLive(on) {
+    D.liveLock = !!on;
+    const L = D.live;
+    if (!L) return;
+    const ov = overlay(L.doc);
+    let lk = ov.querySelector(".lock");
+    if (on && !lk) { lk = L.doc.createElement("div"); lk.className = "lock"; ov.append(lk); }
+    else if (!on && lk) lk.remove();
+  }
+  function overlay(doc) {
+    let ov = doc.querySelector("[data-studio-ov]");
+    if (!ov) { ov = doc.createElement("div"); ov.setAttribute("data-studio-ov", ""); doc.documentElement.append(ov); }
+    return ov;
+  }
+  async function mountLive(cv) {
+    if (D.mounting) { D.mountNext = cv; return; }
+    D.mounting = true;
+    try {
+      const meta = cv.meta || {}, holder = D.art.liveHolder, stage = $("#d-stage");
+      const frame = document.createElement("iframe");
+      // As on the board: scripts only so drag-and-drop events reach Studio's listeners; the window's CSP lets nothing in the
+      // page itself run, and the page is cleaned first.
+      frame.setAttribute("sandbox", "allow-same-origin allow-scripts");
+      frame.title = `${fmtOf(D.name).label}, as built`;
+      frame.style.width = (meta.width || 907) + "px"; frame.style.height = "1200px";
+      frame.srcdoc = srcdoc(cv, LIVE_EDIT_CSS);
+      const wrap = document.createElement("div"); wrap.className = "frame live"; wrap.style.visibility = "hidden"; wrap.style.position = "absolute"; wrap.append(frame);
+      // Laid out out of sight: the holder shows (a frame inside a hidden one has no layout to measure) while the new page
+      // stays invisible and out of the flow until it replaces what's on the stage.
+      holder.hidden = false;
+      holder.append(wrap);
+      await new Promise(r => frame.addEventListener("load", r, { once: true }));
+      const doc = frame.contentDocument;
+      applyMedia(doc, meta.media);
+      await settle(doc);
+      tagMeta(doc);
+      doc.querySelectorAll("a,img").forEach(e => e.setAttribute("draggable", "false"));
+      const L = { frame, wrap, holder, doc, meta, cv, unit: meta.scale || 1, w: meta.width || 907, pages: null, dests: null };
+      // A page that isn't paged (a card, a brochure, posts) is as wide as what's on it, with the desk around it.
+      if (!meta.paged) {
+        const kids = [...doc.body.children].filter(e => e.getBoundingClientRect().width > 0);
+        const right = Math.max(0, ...kids.map(e => e.getBoundingClientRect().right)), left = Math.min(...kids.map(e => e.getBoundingClientRect().left), 48);
+        if (right && right + left < L.w) { L.w = Math.ceil(right + Math.max(left, 40)); frame.style.width = L.w + "px"; }
+      }
+      L.size = () => ({ w: L.w, h: Math.ceil(Math.max(L.pages ? L.pages.height : 0, doc.body.getBoundingClientRect().bottom + 24)) });
+      if (meta.paged && meta.page && meta.page.height) {
+        const pdf = await pdfFor();
+        L.dests = pdf ? await destinations(pdf) : null;
+        L.pages = L.dests && Object.keys(L.dests).length ? pageUp(doc, meta, L.dests) : estimate(doc, meta);
+      }
+      const scroll = [stage.scrollLeft, stage.scrollTop], old = D.live;
+      L.original = D.original;
+      D.live = L; D.liveUndo = []; D.liveLock = false; D.itemMoved = false;
+      D.liveIds = new Set(blocksOf().map(b => b.getAttribute("data-block")));
+      wireLive(doc);
+      showView("live");
+      wrap.style.visibility = ""; wrap.style.position = "";
+      if (old && old.wrap !== wrap) old.wrap.remove();
+      syncTags();
+      fit(D.autoFit ? "fit" : D.zoom);
+      stage.scrollLeft = scroll[0]; stage.scrollTop = scroll[1];
+      pill(null);
+      const n = L.pages ? L.pages.pages : 0, ab = D.art.label.querySelector("span");
+      if (ab && n) ab.textContent = `${PAGE[D.name] || PAGE[fmtOf(D.name).kind] || fmtOf(D.name).describe} · ${n} page${n === 1 ? "" : "s"}`;
+      design();
+    } catch (e) { pill(null); toast(`The real page couldn't be shown: ${e.message}`, "error"); showView("board"); }
+    finally { D.mounting = false; if (D.mountNext) { const n = D.mountNext; D.mountNext = null; mountLive(n); } }
+  }
+  async function pdfFor() {
+    if (!D.preview || !D.preview.files || !D.preview.files.length) {
+      const info = await call("preview:get", slug, D.name).catch(() => null);
+      if (info) D.preview = { ...(D.preview || {}), ...info };
+    }
+    return ensurePdf();
+  }
+  // The page's blocks, renumbered after a save: the board's blocks keep their order through the read-back, so the n-th
+  // block before is the n-th after. Anything that doesn't line up waits for the rebuilt page.
+  function remapLive() {
+    const L = D.live;
+    if (!L) return;
+    const now = blocksOf().map(b => b.getAttribute("data-block")).filter(id => /^b\d+$/.test(id)), old = D.liveOrder || [];
+    if (old.length !== now.length || D.itemMoved) { lockLive(true); return; }
+    const map = new Map(old.map((o, i) => [o, now[i]]));
+    L.doc.querySelectorAll("[data-pb]").forEach(e => { const ids = e.getAttribute("data-pb").split(" "); if (ids.some(i => map.has(i))) e.setAttribute("data-pb", ids.map(i => map.get(i) || i).join(" ")); });
+    L.doc.querySelectorAll("[data-pi]").forEach(e => e.setAttribute("data-pi", e.getAttribute("data-pi").split(" ").map(i => { const [b, k] = i.split("."); return map.has(b) ? `${map.get(b)}.${k}` : i; }).join(" ")));
+    D.liveIds = new Set(blocksOf().map(b => b.getAttribute("data-block")));
+    syncTags();
+  }
+  // What is draggable, which page elements are which board items, the selection and the comment pins.
+  function syncTags() {
+    const L = D.live;
+    if (!L || !D.root) return;
+    const doc = L.doc;
+    doc.querySelectorAll("[data-studio-item]").forEach(e => e.removeAttribute("data-studio-item"));
+    doc.querySelectorAll("[data-pb][draggable]").forEach(e => e.removeAttribute("draggable"));
+    for (const b of blocksOf()) {
+      const id = b.getAttribute("data-block"), els = blockEls(doc, id);
+      if (!els.length) continue;
+      if (parentOk(b) && !locked(b)) els.forEach(e => e.setAttribute("draggable", "true"));
+      const items = [...b.querySelectorAll("[data-item]")].filter(x => x.closest("[data-block]") === b).map(x => x.getAttribute("data-item"));
+      if (items.length) itemEls(doc, id, items, b.classList.contains("wf")).forEach((e, i) => { if (e) e.setAttribute("data-studio-item", items[i]); });
+    }
+    liveSel();
+    livePins();
+  }
+  const boardBlock = id => id ? D.root.querySelector(`[data-block="${CSS.escape(id)}"]`) : null;
+  // The page elements that show a board block or item.
+  function liveOf(el) {
+    const L = D.live;
+    if (!L || !el) return [];
+    if (el.hasAttribute("data-item")) return [...L.doc.querySelectorAll(`[data-studio-item="${CSS.escape(el.getAttribute("data-item"))}"]`)];
+    return blockEls(L.doc, el.getAttribute("data-block"));
+  }
+  function liveSel() {
+    const L = D.live;
+    if (!L) return;
+    L.doc.querySelectorAll("[data-studio-sel],[data-studio-sec],[data-studio-imgsel]").forEach(e => { e.removeAttribute("data-studio-sel"); e.removeAttribute("data-studio-sec"); e.removeAttribute("data-studio-imgsel"); });
+    if (!D.sel) return;
+    liveOf(D.sel).forEach(e => e.setAttribute("data-studio-sel", ""));
+    if (isHeading(D.sel)) sectionOf(D.sel).slice(1).forEach(b => liveOf(b).forEach(e => e.setAttribute("data-studio-sec", "")));
+  }
+  // Comment pins sit in a layer of their own over the page, so the page's layout never changes for them.
+  function livePins() {
+    const L = D.live;
+    if (!L || !D.root) return;
+    const ov = overlay(L.doc);
+    ov.querySelectorAll(".pin").forEach(p => p.remove());
+    D.root.querySelectorAll("[data-studio-pin]").forEach(b => {
+      const el = liveOf(b)[0];
+      if (!el) return;
+      const r = el.getBoundingClientRect(), p = L.doc.createElement("div");
+      p.className = "pin"; p.textContent = b.getAttribute("data-studio-pin");
+      p.style.left = `${Math.min(r.right + 10, L.w - 30)}px`; p.style.top = `${r.top - 8}px`;
+      ov.append(p);
+    });
+  }
+  // Pages again after a change on the page: the PDF's own breaks when the page is as built, else an estimate.
+  function relayout() {
+    const L = D.live;
+    if (!L || !L.meta.paged || !L.meta.page) { livePins(); return; }
+    // The PDF's own breaks only while the board is the one this page was built from, with nothing changed since.
+    L.pages = !dirty() && D.original === L.original && L.dests && Object.keys(L.dests).length ? pageUp(L.doc, L.meta, L.dests) : estimate(L.doc, L.meta);
+    livePins();
+  }
+  // The page follows the board after a change: blocks taken off it come off, and blocks and items take the board's order
+  // within their own container, until the rebuilt page arrives.
+  function syncLive() {
+    const L = D.live;
+    if (!L || D.view !== "live") return;
+    const doc = L.doc;
+    clearPages(doc);
+    const onBoard = new Set(blocksOf().map(b => b.getAttribute("data-block")));
+    doc.querySelectorAll("[data-pb]").forEach(e => { const ids = e.getAttribute("data-pb").split(" "); if (ids.some(i => D.liveIds && D.liveIds.has(i)) && !ids.some(i => onBoard.has(i))) e.remove(); });
+    const order = (els, parentOf) => {
+      const by = new Map();
+      for (const g of els) { if (!g.length) continue; const p = parentOf(g[0]); if (!by.has(p)) by.set(p, []); by.get(p).push(g); }
+      for (const [p, groups] of by) {
+        const flat = groups.flat(), now = [...p.children].filter(c => flat.includes(c));
+        if (now.every((c, i) => c === flat[i])) continue;
+        const mark = doc.createComment("studio");
+        p.insertBefore(mark, now[0]);
+        for (const e of flat) p.insertBefore(e, mark);
+        mark.remove();
+      }
+    };
+    // The format file's blocks only: the title, eyebrow and subtitle sit in the masthead in the brand's own order.
+    order(blocksOf().filter(b => /^b\d+$/.test(b.getAttribute("data-block"))).map(b => blockEls(doc, b.getAttribute("data-block"))), e => e.parentNode);
+    for (const b of blocksOf()) {
+      const items = [...b.querySelectorAll("[data-item]")].filter(x => x.closest("[data-block]") === b);
+      if (!items.length) continue;
+      const live = [...doc.querySelectorAll("[data-studio-item]")].filter(e => (e.getAttribute("data-studio-item") || "").startsWith(b.getAttribute("data-block") + "."));
+      live.filter(e => !items.some(x => x.getAttribute("data-item") === e.getAttribute("data-studio-item"))).forEach(e => e.remove());
+      order(items.map(x => live.filter(e => e.getAttribute("data-studio-item") === x.getAttribute("data-item"))), e => e.parentNode);
+    }
+    syncTags();
+    relayout();
+  }
+  const liveText = el => el.textContent.replace(/\s+/g, " ").trim();
+  function editLive(t) {
+    if (D.liveLock || !t) return;
+    stopEditing();
+    snapshot();
+    // A paragraph carried over a page break is whole again while it is edited.
+    if (t.querySelector("[data-studio-pgsp]")) { t.querySelectorAll("[data-studio-pgsp]").forEach(s => s.remove()); t.normalize(); }
+    D.editing = { el: t, was: liveText(t), html: t.innerHTML, block: t.closest("[data-pb]") };
+    t.setAttribute("contenteditable", "true"); t.setAttribute("spellcheck", "true");
+    t.focus();
+    const doc = D.live.doc, r = doc.createRange(); r.selectNodeContents(t); r.collapse(false);
+    const s = doc.getSelection(); s.removeAllRanges(); s.addRange(r);
+    status("dirty", "Editing words: Enter or click away to save");
+  }
+  // The words retyped on the page go onto the board's block (transfer.js), which the save reads back.
+  function stopLive() {
+    const E = D.editing;
+    if (!E) return;
+    D.editing = null;
+    const t = E.el;
+    t.removeAttribute("contenteditable"); t.removeAttribute("spellcheck");
+    const now = liveText(t);
+    if (now === E.was) { D.undo.pop(); D.liveUndo.pop(); status(dirty() ? "dirty" : "saved", dirty() ? "Saving soon…" : "All changes saved"); relayout(); return; }
+    const b = E.block && boardBlock(idOf(E.block));
+    if (!b || !applyToElement(b, E.was, now)) {
+      t.innerHTML = E.html;
+      D.undo.pop(); D.liveUndo.pop();
+      status(dirty() ? "dirty" : "saved", dirty() ? "Saving soon…" : "All changes saved");
+      toast("Those words couldn't be matched to the layout's source, so they weren't changed. Ask Prism to make this change, or edit it in the words.", "error");
+      relayout();
+      return;
+    }
+    D.label = `Edited "${clip(nameOf(b), 40)}"`;
+    changed();
+  }
+  function editSel() {
+    if (!D.sel) return;
+    if (D.view === "live" && D.live) { const el = liveOf(D.sel)[0]; if (el) editLive(el.matches(LIVE_TEXT) ? el : el.querySelector(LIVE_TEXT)); return; }
+    edit(D.sel.querySelector(TEXT_SEL) || D.sel);
+  }
+  // Scrolls the stage to a block, on the page or the board.
+  function reveal(el, smooth = true) {
+    if (!el) return;
+    if (D.view === "live" && D.live) {
+      const t = liveOf(el)[0];
+      if (!t) return;
+      const stage = $("#d-stage"), s = (D.zoom || 1) * D.live.unit, r = t.getBoundingClientRect();
+      stage.scrollTo({ top: D.live.holder.offsetTop + r.top * s - stage.clientHeight / 3, left: Math.max(0, D.live.holder.offsetLeft + r.left * s - 60), behavior: smooth ? "smooth" : "auto" });
+      return;
+    }
+    el.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
+  }
+  // The picture a click on the page landed on, as the format file names it.
+  function imagePath(img, lb) {
+    if (img.closest(".prism-mast__media")) return (D.page && D.page.mastImage) || null;
+    if (img.closest(".prism-cover")) return (D.page && D.page.image) || null;
+    if (!lb || img.closest(".prism-inlogo,.prism-qr,.qr__code")) return null;
+    const b = boardBlock(idOf(lb));
+    if (!b) return null;
+    const own = [...b.querySelectorAll("[data-image]")].map(x => x.getAttribute("data-image"));
+    const imgs = blockEls(D.live.doc, idOf(lb)).flatMap(e => [...e.querySelectorAll("img")]).filter(i => !i.closest(".prism-inlogo,.prism-qr,.qr__code"));
+    const k = imgs.indexOf(img);
+    return k >= 0 && own.length === imgs.length ? own[k] : own.length === 1 ? own[0] : null;
+  }
+  function wireLive(doc) {
+    doc.addEventListener("click", e => {
+      e.preventDefault();
+      if (e.target.closest("[contenteditable=true]") || D.liveLock) return;
+      stopEditing();
+      const lb = e.target.closest("[data-pb]"), b = lb ? boardBlock(idOf(lb)) : null;
+      const li = e.target.closest("[data-studio-item]"), it = li && b ? D.root.querySelector(`[data-item="${CSS.escape(li.getAttribute("data-studio-item"))}"]`) : null;
+      select(it && D.sel && (D.sel === b || D.sel.closest("[data-block]") === b) ? it : b);
+      const img = e.target.closest("img"), path = img ? imagePath(img, lb) : null;
+      if (path) { D.imgSel = path; img.setAttribute("data-studio-imgsel", ""); panels(); }
+    });
+    doc.addEventListener("dblclick", e => { if (D.liveLock) return; const t = e.target.closest(LIVE_TEXT); if (t && t.closest("[data-pb]")) { e.preventDefault(); editLive(t); } });
+    doc.addEventListener("keydown", keys);
+    doc.addEventListener("keyup", keyup);
+    doc.addEventListener("paste", e => { if (!e.target.closest("[contenteditable=true]")) return; e.preventDefault(); doc.execCommand("insertText", false, (e.clipboardData.getData("text/plain") || "").replace(/\s*\n\s*/g, " ")); });
+    doc.addEventListener("drop", e => { if (e.target.closest("[contenteditable=true]")) e.preventDefault(); }, true);
+    doc.addEventListener("focusout", e => { if (e.target.getAttribute && e.target.getAttribute("contenteditable") === "true") stopEditing(); });
+    doc.addEventListener("dragstart", e => {
+      const l = e.target.closest && e.target.closest("[data-pb][draggable=true]"), b = l && boardBlock(idOf(l));
+      if (!b || D.liveLock) { if (l) e.preventDefault(); return; }
+      D.dragEl = b; sectionOf(b).forEach(x => liveOf(x).forEach(y => y.setAttribute("data-studio-dragging", "")));
+      e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", idOf(l));
+    });
+    doc.addEventListener("dragover", e => {
+      if (!D.dragEl) return;
+      const l = e.target.closest && e.target.closest("[data-pb]"), t = l && boardBlock(idOf(l));
+      doc.querySelectorAll("[data-studio-drop]").forEach(x => x.removeAttribute("data-studio-drop"));
+      if (!t || sectionOf(D.dragEl).includes(t) || !parentOk(t) || locked(t)) return;
+      e.preventDefault();
+      const r = l.getBoundingClientRect();
+      l.setAttribute("data-studio-drop", e.clientY < r.top + r.height / 2 ? "before" : "after");
+    });
+    doc.addEventListener("drop", e => {
+      const l = doc.querySelector("[data-studio-drop]");
+      if (!D.dragEl || !l) return;
+      e.preventDefault();
+      const where = l.getAttribute("data-studio-drop"), t = boardBlock(idOf(l));
+      l.removeAttribute("data-studio-drop");
+      if (t && dropInto(D.dragEl, t, where)) { select(D.dragEl); changed(); }
+    });
+    doc.addEventListener("dragend", () => { doc.querySelectorAll("[data-studio-dragging],[data-studio-drop]").forEach(x => { x.removeAttribute("data-studio-dragging"); x.removeAttribute("data-studio-drop"); }); D.dragEl = null; });
   }
 
   // ---- blocks, sections and the board's own events ------------------------------------------------------------------------
@@ -273,15 +614,20 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
     for (let i = sibs.indexOf(el) + 1; i < sibs.length && !isHeading(sibs[i]) && !locked(sibs[i]); i++) out.push(sibs[i]);
     return out;
   }
-  function snapshot() { D.undo.push(D.root.innerHTML); if (D.undo.length > 60) D.undo.shift(); }
+  function snapshot() {
+    D.undo.push(D.root.innerHTML); if (D.undo.length > 60) D.undo.shift();
+    if (D.live) { D.liveUndo.push(D.live.doc.body.innerHTML); if (D.liveUndo.length > 60) D.liveUndo.shift(); }
+  }
   function select(el) {
     D.doc.querySelectorAll("[data-studio-sel],[data-studio-sec],[data-studio-imgsel]").forEach(e => { e.removeAttribute("data-studio-sel"); e.removeAttribute("data-studio-sec"); e.removeAttribute("data-studio-imgsel"); });
     D.sel = el || null; D.imgSel = null;
     if (el) { el.setAttribute("data-studio-sel", ""); if (isHeading(el)) sectionOf(el).slice(1).forEach(b => b.setAttribute("data-studio-sec", "")); }
+    liveSel();
     D.forceDesign = true; panels(); D.forceDesign = false;
     pointAt(el);
   }
   function stopEditing() {
+    stopLive();
     const ed = D.doc && D.doc.querySelector("[contenteditable=true]");
     if (!ed) return;
     ed.removeAttribute("contenteditable"); ed.removeAttribute("spellcheck");
@@ -303,7 +649,7 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
     if (el.hasAttribute("data-item")) {
       const sibs = [...el.parentElement.children].filter(c => c.hasAttribute("data-item")), i = sibs.indexOf(el), j = i + dir;
       if (j < 0 || j >= sibs.length) return;
-      snapshot(); dir < 0 ? sibs[j].before(el) : sibs[j].after(el);
+      snapshot(); dir < 0 ? sibs[j].before(el) : sibs[j].after(el); D.itemMoved = true;
     } else {
       const sec = sectionOf(el), sibs = sibsOf(el);
       const first = sibs.indexOf(sec[0]), last = sibs.indexOf(sec[sec.length - 1]);
@@ -343,7 +689,7 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
   }
   // Every change saves on its own, a moment after the last one.
   function changed() {
-    decorate(); fit(D.zoom); panels();
+    decorate(); syncLive(); fit(D.zoom); panels();
     status("dirty", "Saving soon…");
     clearTimeout(D.timer);
     D.timer = setTimeout(save, 700);
@@ -403,6 +749,7 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
     }
     if (document.querySelector(".scrim")) return;
     const k = e.key.toLowerCase(), m = e.metaKey || e.ctrlKey;
+    if (D.liveLock && D.view === "live" && !(m && k === "z")) return;
     if (e.key === " " && !spaceDown) { e.preventDefault(); spaceDown = true; panMode(true); }
     else if (m && k === "z") { e.preventDefault(); undo(); }
     else if (m && (k === "=" || k === "+")) { e.preventDefault(); fit(D.zoom * 1.25); }
@@ -412,7 +759,7 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
     else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowLeft")) { e.preventDefault(); move(D.sel, -1); }
     else if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowRight")) { e.preventDefault(); move(D.sel, 1); }
     else if ((e.key === "Delete" || e.key === "Backspace") && D.sel) { e.preventDefault(); remove(D.sel); }
-    else if (e.key === "Enter" && D.sel) { e.preventDefault(); edit(D.sel.querySelector(TEXT_SEL) || D.sel); }
+    else if (e.key === "Enter" && D.sel) { e.preventDefault(); editSel(); }
     else if (k === "c" && !m && D.sel) { e.preventDefault(); const n = view.querySelector("#d-com [data-cm=new]"); if (n) { n.scrollIntoView({ block: "nearest" }); n.click(); } }
     else if (e.key === "?") { const d = view.querySelector(".kdet"); if (d) d.open = !d.open; }
     else if (e.key === "Escape") select(null);
@@ -440,7 +787,14 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
       D.sel = null;
       blocksOf().forEach(b => { if (parentOk(b) && !locked(b)) b.setAttribute("draggable", "true"); });
       D.doc.querySelectorAll("[data-studio-sel],[data-studio-sec],[contenteditable]").forEach(e => { e.removeAttribute("data-studio-sel"); e.removeAttribute("data-studio-sec"); e.removeAttribute("contenteditable"); });
-      decorate(); fit(D.zoom); panels();
+      const lp = D.live ? D.liveUndo.pop() : null;
+      if (D.live && lp != null) {
+        const doc = D.live.doc;
+        doc.body.innerHTML = lp;
+        clearPages(doc);
+        doc.querySelectorAll("[contenteditable],[data-studio-sel],[data-studio-sec],[data-studio-drop],[data-studio-dragging]").forEach(e => ["contenteditable", "spellcheck", "data-studio-sel", "data-studio-sec", "data-studio-drop", "data-studio-dragging"].forEach(a => e.removeAttribute(a)));
+      }
+      decorate(); syncTags(); relayout(); fit(D.zoom); panels();
       status(dirty() ? "dirty" : "saved", dirty() ? "Saving soon…" : "All changes saved");
       if (dirty()) D.timer = setTimeout(save, 700);
       return;
@@ -449,7 +803,7 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
     if (!id) { toast("Nothing to undo here. Earlier versions are in the piece's History."); return; }
     status("saving", "Undoing…");
     await call("history:restore", slug, id);
-    D.undo = [];
+    D.undo = []; D.liveUndo = [];
     await load(D.name, { keepScroll: true });
     refreshPreview(true);
     status("saved", "Undone");
@@ -462,18 +816,19 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
     if (!dirty() && !opts.confirmRemovals) { status("saved", "All changes saved"); return; }
     D.busy = true; status("saving", "Saving…");
     const keepSel = D.sel ? (D.sel.getAttribute("data-block") || D.sel.getAttribute("data-item")) : null;
+    D.liveOrder = blocksOf().map(b => b.getAttribute("data-block")).filter(id => /^b\d+$/.test(id));
     try {
       const r = await call("board:save", slug, D.name, serialize(), { ...opts, label: D.label || `Changed the ${fmtOf(D.name).label.toLowerCase()} layout` });
       if (r.code === 0) {
         D.snaps.push(r.snapshot);
-        D.undo = [];
+        D.undo = []; D.liveUndo = [];
         const s = r.summary || {};
         const bits = [s.moved && `moved ${s.moved === 1 ? "a block" : s.moved + " blocks"}`, s.removed && `deleted ${s.removed === 1 ? "a block" : s.removed + " blocks"}`, s.edited && `words updated everywhere`].filter(Boolean);
         D.pending = (await call("board:pending", slug)) || [];
         const p = await call("piece:get", slug).catch(() => null);
         const bumped = p && p.version !== D.version;
         if (p) D.version = p.version;
-        await load(D.name, { keepSel, keepScroll: true });
+        await load(D.name, { keepSel, keepScroll: true, remap: true });
         status("saved", bits.length ? `Saved · ${bits.join(", ")}${bumped ? ` · now v${D.version}` : ""}` : "All changes saved");
         if (bumped) toast(`The approved words changed, so they're now v${D.version}. The piece shows what changed since approval.`);
         if (s.pending) toast(`${s.pending === 1 ? "An edit with a number" : s.pending + " edits with numbers"} will go through Prism's number check: see the panel on the right.`);
@@ -493,16 +848,26 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
     const info = await call("preview:get", slug, D.name).catch(() => null);
     D.preview = { ...(D.preview && D.preview.warnings ? { warnings: D.preview.warnings, pages: D.preview.pages } : {}), ...(info || {}) };
     if (info && !info.fresh && !info.building) build = true;
+    if (info && D.needCanvas && !info.building) build = true;
     if (build && info && fmtOf(D.name).kind !== "deck") call("preview:build", slug, D.name);
     renderPreview();
     if (D.mode === "edit") ensurePdf().then(() => design());
   }
   D.onPreview = ev => {
     if (ev.slug !== slug || ev.name !== D.name) return;
-    if (ev.state === "building") { D.preview = { ...(D.preview || {}), building: true }; renderPreview(); return; }
-    if (!ev.ok) { D.preview = { ...(D.preview || {}), building: false, error: ev.error || ev.reason }; renderPreview(); design(); return; }
+    const live = hasLive(fmtOf(D.name).kind);
+    if (ev.state === "building") { D.preview = { ...(D.preview || {}), building: true }; renderPreview(); if (live && D.live) pill("Updating the real page…"); return; }
+    if (!ev.ok) {
+      D.preview = { ...(D.preview || {}), building: false, error: ev.error || ev.reason }; renderPreview(); design();
+      // A page that can't be rebuilt from this layout: the board shows it instead, until the next change builds.
+      if (live && (D.liveLock || !D.live)) { showView("board"); fit(D.autoFit ? "fit" : D.zoom); pill("Showing the layout sketch: the real page couldn't be built from this layout. See Checks.", true); }
+      else pill(null);
+      return;
+    }
     D.preview = { kind: ev.kind, files: ev.files, fresh: true, building: false, at: ev.at, warnings: ev.warnings || [], pages: ev.pages };
     renderPreview(); ensurePdf().then(() => design());
+    // The rebuilt page replaces the one on the stage, unless an edit is under way (the next save brings a newer one).
+    if (live && !dirty() && !D.editing && !D.busy && !D.dragEl) liveFor(D.name, { reuse: true });
   };
   // ---- the real PDF: page breaks on the layout, and the selected block found in the file --------------------------------
   async function ensurePdf() {
@@ -604,7 +969,8 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
       else if (isHeading(next)) out.push({ id: b.getAttribute("data-block"), text: `"${clip(nameOf(b), 36)}" has nothing under it before the next heading.` });
     });
     const p = D.preview || {};
-    for (const s of D.splits || []) out.push(s);
+    const liveSplits = D.view === "live" && D.live && D.live.pages && !D.live.pages.estimated ? D.live.pages.splits.map(s => { const b = boardBlock(s.block); return b && !isHeading(b) ? { id: s.block, text: `"${clip(nameOf(b), 34)}" runs over from page ${s.page} onto page ${s.page + 1}.` } : null; }).filter(Boolean) : null;
+    for (const s of liveSplits || D.splits || []) out.push(s);
     for (const w of p.warnings || []) out.push({ text: w });
     if (p.error) out.push({ text: "The real file couldn't be built from this layout." });
     return out;
@@ -628,6 +994,7 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
     D.root.querySelectorAll("[data-studio-pin]").forEach(e => e.removeAttribute("data-studio-pin"));
     const open = mine().filter(c => !c.resolved);
     open.forEach(c => { const b = blockFor(c); if (b) b.setAttribute("data-studio-pin", String((+b.getAttribute("data-studio-pin") || 0) + 1)); });
+    livePins();
     const btn = $("#d-comments");
     if (btn) { btn.querySelector(".n").textContent = open.length ? String(open.length) : ""; btn.classList.toggle("on", open.length > 0); }
   }
@@ -691,7 +1058,7 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
     let dragging = null;
     el.querySelectorAll("[data-tw]").forEach(t => t.addEventListener("click", e => { e.stopPropagation(); const id = t.dataset.tw; D.collapsed.has(id) ? D.collapsed.delete(id) : D.collapsed.add(id); layers(); }));
     el.querySelectorAll(".ol").forEach(r => {
-      r.addEventListener("click", () => { const b = findEl(r.dataset.kind, r.dataset.ol); if (b) { select(b); b.scrollIntoView({ block: "center", behavior: "smooth" }); } });
+      r.addEventListener("click", () => { const b = findEl(r.dataset.kind, r.dataset.ol); if (b) { select(b); reveal(b); } });
       r.addEventListener("dragstart", e => { dragging = r; r.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", r.dataset.ol); });
       r.addEventListener("dragend", () => { r.classList.remove("dragging"); el.querySelectorAll(".before,.after").forEach(x => x.classList.remove("before", "after")); dragging = null; });
       r.addEventListener("dragover", e => {
@@ -708,7 +1075,7 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
         if (!from || !to || from === to || locked(to)) return;
         if (from.hasAttribute("data-item")) {
           if (from.parentElement !== to.parentElement) { toast("Items move within their own row."); return; }
-          snapshot(); r.classList.contains("before") ? to.before(from) : to.after(from);
+          snapshot(); r.classList.contains("before") ? to.before(from) : to.after(from); D.itemMoved = true;
           D.label = `Moved "${clip(nameOf(from), 40)}"`;
         } else if (!dropInto(from, to, r.classList.contains("before") ? "before" : "after")) return;
         select(from);
@@ -772,13 +1139,14 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
       if (r && (r.needs || r.canceled)) { status("saved", "All changes saved"); return r; }
       if (r && r.snapshot) D.snaps.push(r.snapshot);
       await load(D.name, { keepScroll: true, keepSel });
+      if (D.live) pill("Updating the real page…");
       status("saved", ok);
       return r;
     } catch (e) { status("error", "Not changed"); toast(e.message, "error"); return null; }
   }
 
   // ---- toolbar and panel actions ------------------------------------------------------------------------------------------
-  const onResize = () => { if (D.frame) fit(D.autoFit ? "fit" : D.zoom); };
+  const onResize = () => { if (shown()) fit(D.autoFit ? "fit" : D.zoom); };
   const cleanup = () => { if (D.pdf) { closePdf(D.pdf); D.pdf = null; } document.removeEventListener("keydown", keys); document.removeEventListener("keyup", keyup); window.removeEventListener("resize", onResize); };
   view.addEventListener("click", async e => {
     const b = e.target.closest("[data-d]");
@@ -792,12 +1160,12 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
       else if (a === "undo") undo();
       else if (a === "export") { clearTimeout(D.timer); if (dirty()) await save(); ctx.exportDialog(slug, D.name); }
       else if (a === "confirm-removals") { D.stop = null; save({ confirmRemovals: true }); }
-      else if (a === "reload") { D.stop = null; D.undo = []; await load(D.name); }
+      else if (a === "reload") { D.stop = null; D.undo = []; D.liveUndo = []; await load(D.name); }
       else if (a === "up") move(D.sel, -1);
       else if (a === "down") move(D.sel, 1);
       else if (a === "delete") remove(D.sel);
-      else if (a === "edit") edit(D.sel.querySelector(TEXT_SEL) || D.sel);
-      else if (a === "goto") { const el = findEl("block", b.dataset.v); if (el) { select(el); el.scrollIntoView({ block: "center", behavior: "smooth" }); el.setAttribute("data-studio-flag", ""); setTimeout(() => el.removeAttribute("data-studio-flag"), 1600); } }
+      else if (a === "edit") editSel();
+      else if (a === "goto") { const el = findEl("block", b.dataset.v); if (el) { select(el); reveal(el); [el, ...liveOf(el)].forEach(x => { x.setAttribute("data-studio-flag", ""); setTimeout(() => x.removeAttribute("data-studio-flag"), 1600); }); } }
       else if (a === "variant") { const id = (D.sel.closest("[data-block]") || D.sel).getAttribute("data-block"); await formatChange(b.dataset.k === "heading" ? call("board:heading", slug, D.name, id, b.dataset.v) : call("board:variant", slug, D.name, id, b.dataset.k, b.dataset.v), "Style changed"); }
       else if (a === "pick-image") { const r = await formatChange(call("board:image", slug, D.name, b.dataset.old, b.dataset.v), "Picture changed"); if (r) { D.images = null; D.imgSel = `images/${b.dataset.v}`; design(); } }
       else if (a === "focus") {
@@ -808,7 +1176,7 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
       }
       else if (a === "focus-reset") { const img = b.dataset.v; await formatChange(call("board:focus", slug, D.name, img, ""), "Focal point cleared"); D.imgSel = img; design(); }
       else if (a === "comments") { select(null); setTimeout(() => { const c = $("#d-com-list"); if (c) c.scrollIntoView({ block: "start", behavior: "smooth" }); }, 30); }
-      else if (a === "goto-comment") { const el = blockFor((D.comments || []).find(c => c.id === b.dataset.v)); if (el) { select(el); el.scrollIntoView({ block: "center", behavior: "smooth" }); } }
+      else if (a === "goto-comment") { const el = blockFor((D.comments || []).find(c => c.id === b.dataset.v)); if (el) { select(el); reveal(el); } }
       else if (a === "show-resolved") { D.showResolved = !D.showResolved; design(); }
       else if (a === "hero") await formatChange(call("board:front", slug, D.name, "hero", b.dataset.v), "Title band changed");
       else if (a === "layout") {
@@ -844,6 +1212,6 @@ export async function openDesign(ctx, slug, wanted, opts = {}) {
   window.addEventListener("resize", onResize);
   view.querySelector(`#d-mode [data-v="edit"]`).classList.add("on");
   await load(D.name);
-  if (opts.comment) { const el = blockFor((D.comments || []).find(c => c.id === opts.comment)); if (el) { select(el); el.scrollIntoView({ block: "center" }); } }
+  if (opts.comment) { const el = blockFor((D.comments || []).find(c => c.id === opts.comment)); if (el) { select(el); reveal(el, false); } }
   return D;
 }

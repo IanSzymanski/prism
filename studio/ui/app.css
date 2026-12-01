@@ -715,3 +715,10 @@ mark.flagged.cur{outline:2px solid var(--h2);outline-offset:2px}
 .cover.empty .ic{width:28px;height:28px;color:var(--faint)}
 .tag.warn.loud{background:color-mix(in srgb,var(--h2) 14%,transparent)}
 .ovfmt{margin-bottom:22px}
+/* design mode on the real page (live.js): the page draws its own paper and shadows on a transparent desk */
+.abh[hidden],.livepill[hidden]{display:none}
+.stage .frame.live{background:transparent;box-shadow:none;overflow:visible}
+.stage .frame.live iframe{background:transparent;color-scheme:light}
+.livepill{position:sticky;top:6px;z-index:5;justify-self:center;display:inline-flex;gap:8px;align-items:center;padding:5px 12px 5px 10px;border-radius:999px;background:var(--raised);border:1px solid var(--line);box-shadow:0 6px 18px -10px rgba(20,24,40,.45);font-size:12px;color:var(--muted)}
+.livepill.warn{color:var(--t2);border-color:color-mix(in srgb,var(--h2) 40%,var(--line))}
+.artboard>.wide{justify-self:start;position:sticky;left:0}
