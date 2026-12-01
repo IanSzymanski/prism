@@ -24,7 +24,7 @@ const defaultBrand = () => (S.brands.find(b => b.default) || {}).id || null;
 const brandName = id => (S.brands.find(b => b.id === id) || {}).name || id || "";
 const panelOpen = () => S.view === "piece" ? S.panel.piece : S.panel.library;
 const stagePill = p => `<span class="pill st-${esc(p.stage)}"><i></i>${esc(p.stageLabel)}</span>`;
-const tags = (p, page) => `${p.needsSignoff && !page ? `<span class="tag warn" title="The words changed after v${p.approvedVersion} was approved">v${p.version} not approved</span>` : ""}${p.quick ? `<span class="tag quiet" title="Quick: made in one pass, with no proof step">Quick, no proof</span>` : ""}${p.checks && p.stage === "draft" ? `<span class="tag warn" title="Sentences the reviewer flagged for you to check">${plural(p.checks, "check")} open</span>` : ""}`;
+const tags = (p, page) => `${p.exportedUnapproved ? `<span class="tag warn loud" title="Files were exported while the words were not approved">Exported with unapproved words</span>` : p.needsSignoff && !page ? `<span class="tag warn" title="The words changed after v${p.approvedVersion} was approved">v${p.version} not approved</span>` : ""}${p.quick ? `<span class="tag quiet" title="Quick: made in one pass, with no proof step">Quick, no proof</span>` : ""}${p.checks && p.stage === "draft" ? `<span class="tag warn" title="Sentences the reviewer flagged for you to check">${plural(p.checks, "check")} open</span>` : ""}`;
 const tech = s => S.technical ? s : "";
 const finder = () => S.init.platform === "darwin" ? "Finder" : "folder";
 
@@ -157,7 +157,7 @@ function libraryTitle() {
 }
 const thumb = p => p.thumb ? `<img loading="lazy" src="${pfile(p.slug, p.thumb)}" alt=""${/-board\.png$/.test(p.thumb) ? ' class="bd"' : /-preview\.png$|thumbs\/[^/]+\.png$/.test(p.thumb) ? ' class="pv"' : ""}>` : "";
 // A piece with no picture yet gets a cover: its title set in the display face on its status colour.
-const cover = p => `<div class="cover" style="--h:${STAGE[p.stage].hue}"><span>${esc(p.title)}</span><em>${p.stage === "new" ? "Material only, nothing drafted yet" : p.formats.length ? plural(p.formats.length, "format") : "Words only, no layouts yet"}</em></div>`;
+const cover = p => p.stage === "new" ? `<div class="cover empty">${icon("note")}<span>Material only<br>nothing drafted yet</span></div>` : `<div class="cover" style="--h:${STAGE[p.stage].hue}"><span>${esc(p.title)}</span><em>${p.stage === "new" ? "Material only, nothing drafted yet" : p.formats.length ? plural(p.formats.length, "format") : "Words only, no layouts yet"}</em></div>`;
 
 function renderLibrary() {
   const list = visible(), f = S.filter;
@@ -269,10 +269,10 @@ function renderPiece() {
     <button class="btn icon" data-act="pin" title="${p.pinned ? "Unpin" : "Pin to the top of the library"}" style="${p.pinned ? "color:var(--accent)" : ""}">${icon("push-pin")}</button>
     <button class="btn icon" data-act="reveal" title="Show in ${finder()}">${icon("folder-open")}</button>
     <button class="btn icon" data-act="piece-menu" title="More">${icon("dots-three")}</button></div>
-  <div class="track">${STAGES.map((s, i) => p.needsSignoff && s.id === "approved" ? `<div class="redo" style="--h:var(--h2)" title="v${p.version} needs approval">Approve v${p.version}</div>` : `<div class="${i < at ? "done" : i === at ? "now" : ""}" style="--h:${s.hue}">${esc(s.label)}</div>`).join("")}</div>
-  ${pr.note ? `<p class="nextline">${icon("info", "sm")}${esc(pr.note)}</p>` : ""}
+  <div class="track">${STAGES.map((s, i) => p.needsSignoff && s.id !== "approved" && i > STAGES.findIndex(x => x.id === "approved") ? `<div style="--h:${s.hue}">${esc(s.label)}</div>` : p.needsSignoff && s.id === "approved" ? `<div class="redo" style="--h:var(--h2)" title="v${p.version} needs approval">Approve v${p.version}</div>` : `<div class="${i < at ? "done" : i === at ? "now" : ""}" style="--h:${s.hue}">${esc(s.label)}</div>`).join("")}</div>
+  ${pr.note && !p.needsSignoff ? `<p class="nextline">${icon("info", "sm")}${esc(pr.note)}</p>` : ""}
   ${p.pending && p.pending.length ? `<div class="banner">${icon("warning-circle")}<span>${plural(p.pending.length, "design edit")} with a number ${p.pending.length === 1 ? "is" : "are"} waiting for Prism's number check.</span><div class="spacer"></div><button class="btn sm" data-act="pending-send">${icon("sparkle", "sm")}Send to Prism</button></div>` : ""}
-  <div class="tabs"><span class="tabt">${esc(p.title)}</span>${tabs.map(([id, l, n]) => `<button class="${S.tab === id ? "on" : ""}" data-act="tab" data-v="${id}">${l}${n ? `<span class="n">${n}</span>` : ""}</button>`).join("")}</div>
+  <div class="tabs">${tabs.map(([id, l, n]) => `<button class="${S.tab === id ? "on" : ""}" data-act="tab" data-v="${id}">${l}${n ? `<span class="n">${n}</span>` : ""}</button>`).join("")}</div>
   <div id="tab">${renderTab(p)}</div>`;
 }
 
@@ -345,12 +345,12 @@ function formatsTab(p, full) {
 
 function overviewTab(p) {
   const material = p.sources.length ? p.sources.map(s => `<button class="frow" data-act="open-file" data-rel="source/${esc(s)}">${icon(fileIcon(s), "sm")}<span>${esc(s)}</span></button>`).join("") : `<p class="small muted" style="padding:10px 12px">No material yet.</p>`;
-  return `<div class="two">
-    <div style="display:grid;gap:14px;align-content:start"><div class="row"><h3>Formats</h3><div class="spacer"></div>${p.formats.length ? `<button class="btn sm ghost" data-act="tab" data-v="formats">All formats</button>` : ""}</div>${formatsTab(p, false)}</div>
+  return `<div class="ovfmt"><div class="row" style="margin-bottom:12px"><h3>Formats</h3><div class="spacer"></div>${p.formats.length ? `<button class="btn sm ghost" data-act="tab" data-v="formats">All formats</button>` : ""}</div>${formatsTab(p, false)}</div><div class="two">
     <div style="display:grid;gap:14px;align-content:start">
       ${p.content ? `<div class="box"><div class="row"><h3 style="margin:0">Words</h3><div class="spacer"></div><button class="btn sm" data-act="tab" data-v="words">Read</button></div><p class="small ${p.needsSignoff ? "warntext" : "muted"}" style="margin-top:6px">${p.needsSignoff ? `v${p.version} not approved yet (v${p.approvedVersion} was)` : String(p.status).toLowerCase() === "approved" ? `Approved · v${p.version}` : "In proof"}${countChecks(p.content) ? ` · ${plural(countChecks(p.content), "check")} open` : ""}${p.exportsWanted.length ? ` · asked for ${esc(p.exportsWanted.join(", "))}` : ""}</p></div>` : ""}
       ${openComments(p).length ? `<div class="box"><div class="row"><h3 style="margin:0">Comments</h3><span class="tag">${openComments(p).length} open</span></div><div class="ocom" style="margin-top:10px">${openComments(p).slice(0, 4).map(c => `<button data-act="goto-comment" data-v="${esc(c.id)}"><span class="av">${esc(initials(c.author))}</span><span><b>${esc(c.author || "You")}</b> <em>· ${esc(c.target.kind === "layout" ? `${fmtLabelOf(c.target.format)}, ${c.target.label || "a block"}` : "the words")} · ${esc(when(c.at))}</em><span class="t">${esc(c.text)}</span></span></button>`).join("")}</div></div>` : ""}
       <div class="box dropzone" data-drop-material="1"><div class="row"><h3 style="margin:0">Material</h3><div class="spacer"></div><button class="btn sm" data-act="add-material">${icon("upload-simple", "sm")}Add</button></div><p class="small muted" style="margin:6px 0 10px">What Prism drafts from, kept exactly as you gave it. Drop files here.</p><div class="files">${material}</div></div>
+    </div><div style="display:grid;gap:14px;align-content:start">
       ${p.history && p.history.length ? `<div class="box"><div class="row"><h3 style="margin:0">Recent changes</h3><div class="spacer"></div><button class="btn sm ghost" data-act="tab" data-v="history">History</button></div><div class="hlist small">${p.history.slice(0, 3).map(h => { const l = verLabel(h); return `<div><span>${esc(l.who)}: ${esc(l.what)}</span><em>${ago(Date.parse(h.at))}</em></div>`; }).join("")}</div></div>` : ""}
     </div></div>`;
 }
@@ -395,10 +395,13 @@ const dayOf = d => { const t = new Date(d + "T12:00:00"), today = new Date(); re
 // Everything that happened to the piece, newest first: kept versions, approvals and exports.
 function timeline(p) {
   const items = [];
-  for (const h of p.history || []) { const l = verLabel(h); items.push({ at: h.at, kind: l.named ? "named" : "version", icon: l.icon, what: l.what, who: l.who, v: h.version, id: h.id }); }
+  // A kept version is the piece before a change; the change made the next version (or the one now).
+  const hs = p.history || [];
+  hs.forEach((h, i) => { const l = verLabel(h); const after = i === 0 ? p.version : hs[i - 1].version; items.push({ at: h.at, kind: l.named ? "named" : "version", icon: l.icon, what: l.what, who: l.who, v: l.named ? h.version : after || h.version, id: h.id }); });
   for (const a of p.approvals || []) if (!a.baseline) items.push({ at: a.at, kind: "approval", icon: "seal-check", what: `Approved the words, v${a.version}`, who: a.via ? `${a.by || "You"}, through ${a.via}` : a.by || "You", v: a.version });
   const ex = (p.state && p.state.exports) || {};
-  for (const [name, r] of Object.entries(ex)) if (r && r.at) items.push({ at: r.at, kind: "export", icon: "export", what: `Exported the ${fmtLabelOf(name)}`, who: "You", v: r.content_version });
+  const signed = v => (p.approvals || []).some(a => a.version === v) || (!(p.approvals || []).length && v <= (p.approvedVersion || 0));
+  for (const [name, r] of Object.entries(ex)) if (r && r.at) items.push({ at: r.at, kind: "export", icon: "export", what: `Exported the ${fmtLabelOf(name)}${p.content && !signed(r.content_version) ? " (words not approved)" : ""}`, who: "You", v: r.content_version });
   return items.filter(i => i.at).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }
 function historyTab(p) {
@@ -1012,7 +1015,10 @@ function dropImport(el) {
 
 // ---- tasks and toasts ---------------------------------------------------------------------------------------------------
 function clearToasts() { $$("#toasts .toast:not(.error)").forEach(t => t.remove()); }
+// A finished task's card goes away on its own after a while; a failed one stays until it's dismissed.
+function retireTask(t) { if (t.state === "done" && t.ok && !t.retiring) { t.retiring = setTimeout(() => { S.tasks.delete(t.id); renderTasks(); }, 9000); } }
 function renderTasks() {
+  for (const t of S.tasks.values()) retireTask(t);
   $("#tasks").innerHTML = [...S.tasks.values()].map(t => {
     const done = t.state === "done";
     const exp = done && t.ok && t.result && t.result.dest;

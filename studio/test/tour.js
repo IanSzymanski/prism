@@ -94,7 +94,7 @@ let input = ""; process.stdin.on("data", d => input += d); process.stdin.on("end
   const path = require("path");
   const files = ["cedar-hollow/content.md", ...fs.readdirSync("cedar-hollow/formats").filter(f => f.endsWith(".md")).map(f => path.join("cedar-hollow/formats", f))];
   for (const f of files) { try { fs.writeFileSync(f, fs.readFileSync(f, "utf8").split("How *Cedar Hollow* got its afternoons back").join("Afternoons back at *Cedar Hollow*").split("How Cedar Hollow got its *afternoons* back").join("*Afternoons* back at Cedar Hollow")); } catch {} }
-  out({ type: "assistant", message: { content: [{ type: "text", text: "Done. The headline now reads \\u201cAfternoons back at Cedar Hollow\\u201d: five words instead of seven, about a quarter shorter. It is updated on the sheet, the deck and the carousel. Have a look in design mode, and say done when it looks right so I can make the final files." }] } });
+  out({ type: "assistant", message: { content: [{ type: "text", text: "Done. The headline now reads \\u201cAfternoons back at Cedar Hollow\\u201d: five words instead of seven, about a quarter shorter. It is updated on the sheet, the deck and the carousel. Check it on the Words tab and approve v3 there when it reads right; the files are rebuilt from the approved words." }] } });
   out({ type: "result", is_error: false, session_id: "tour", total_cost_usd: 0.11 });
 });`);
   fs.chmodSync(bin, 0o755);

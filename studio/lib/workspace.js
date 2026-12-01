@@ -270,10 +270,13 @@ function summary(ws, slug, org) {
   // with, else the headline.
   const title = (brief && brief.name) || (brief && !brief.titleAuto && brief.title) || plain(fm.title) || (brief && brief.title) || plain(formats.length ? frontMatter(read(path.join(dir, formats[0].file), "")).data.title : "") || plain(firstHeading) || slug;
   const updated = Math.max(mtime(dir), mtime(path.join(dir, "content.md")), mtime(path.join(dir, "log.md")), mtime(path.join(dir, "out")), ...formats.map(f => f.mtime));
+  const so = signoff(dir, content, fm);
+  if (so.needsSignoff && stage === "exported") { stage = "design"; }
   return {
     slug, title, headline: plain(fm.title) || null, subtitle: plain(fm.subtitle) || null, brand: fm.brand || (brief && brief.brand) || null,
     status: fm.status || null, version, figures: fm.figures || null, package: fm.package || null,
-    ...signoff(dir, content, fm),
+    ...so,
+    exportedUnapproved: so.needsSignoff && built.some(f => f.exported && f.exported.version >= version),
     exportsWanted: Array.isArray(fm.exports) ? fm.exports : (brief && brief.outputs) || [],
     stage, stageLabel: STAGE_LABEL[stage], checks, quick: !content && formats.length > 0,
     formats: formats.map(({ hash, ...f }) => f),

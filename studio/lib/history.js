@@ -53,7 +53,7 @@ function changes(dir, id) {
     else if (after == null) item.removed = true;
     else {
       if (title(before) !== title(after)) item.title = { was: title(before), now: title(after) };
-      const para = t => t.split(/\n\s*\n/).map(s => s.trim()).filter(Boolean);
+      const para = t => t.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*\r?\n?/, "").split(/\n\s*\n/).map(s => s.trim()).filter(Boolean);
       const a = new Set(para(before)), b = para(after);
       item.paragraphs = b.filter(p => !a.has(p)).length || (para(before).length !== b.length ? 1 : 0);
     }

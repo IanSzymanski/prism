@@ -87,11 +87,15 @@ async function boardThumb(slug, name) {
   const page = W.frontMatter(readF(path.join(dir, "formats", `${name}.md`)) || "").data;
   if (W.formatKind(name, page) === "sheet" && !/^(brochure|5x7)/.test(name)) root = root.replace(/^<div data-wire-root=""/, `<div data-wire-root="" data-studio-sheet="" data-studio-hero="${page.hero || "regular"}"`).replace(/^(<div data-wire-root[^>]*>)/, `$1<div class="shead"><i class="sts-logo"></i>${page.doctype ? `<span>${String(page.doctype).replace(/[<&]/g, "")}</span>` : ""}</div>`);
   const skin = await skinFor(slug).catch(() => "");
-  const h = Math.min(b.height, Math.round(b.width * 1.3));
+  // A deck's picture is its first slide at 16:9, as a deck thumbnail is everywhere else.
+  const deck = W.formatKind(name, page) === "deck" && /data-block="b00" class="wf"/.test(root);
+  const frameW = deck ? +((/data-block="b00" class="wf" style="width: (\d+)px/.exec(root) || [])[1] || 816) : 0;
+  const h = deck ? Math.round(frameW * 9 / 16) : Math.min(b.height, Math.round(b.width * 1.3));
+  const only = deck ? `[data-wire-root]{padding:0!important;margin:0!important;width:${frameW}px!important;height:auto!important;min-height:0!important}[data-wire-root]>:not([data-block="b00"]){display:none!important}[data-block="b00"]{margin:0!important}[data-block="b00"]>.wnote{display:none!important}[data-block="b00"] .wfi{border:0!important;border-radius:0!important;min-height:${h}px!important}[data-block="b00"] .wfl{display:none!important}` : "";
   const tmp = path.join(dir, ".prism", "studio", "thumbs", "_board.html");
   fs.mkdirSync(path.dirname(tmp), { recursive: true });
-  fs.writeFileSync(tmp, `<!doctype html><html><head><meta charset="utf-8"><style>${b.style}</style><style>${skin}</style><style>.wlayout{display:none}html,body{overflow:hidden}::-webkit-scrollbar{display:none}.wt,.wurl{display:none!important}.wimg svg{width:100%;height:100%}</style></head><body>${root}</body></html>`);
-  const w = new BrowserWindow({ show: false, width: b.width, height: h, webPreferences: { offscreen: true, sandbox: true, javascript: false } });
+  fs.writeFileSync(tmp, `<!doctype html><html><head><meta charset="utf-8"><style>${b.style}</style><style>${skin}</style><style>${only}</style><style>.wlayout{display:none}html,body{overflow:hidden;margin:0}::-webkit-scrollbar{display:none}.wt,.wurl{display:none!important}.wimg svg{width:100%;height:100%}</style></head><body>${root}</body></html>`);
+  const w = new BrowserWindow({ show: false, width: deck ? frameW : b.width, height: h, webPreferences: { offscreen: true, sandbox: true, javascript: false } });
   try {
     await w.loadURL(`pfile://ws/${encodeURIComponent(slug)}/.prism/studio/thumbs/_board.html`);
     await new Promise(r => setTimeout(r, 250));

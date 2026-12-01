@@ -404,3 +404,29 @@ test("named versions outlive the automatic ones", () => {
   assert.ok(ids.includes(named), "the named version is still kept");
   assert.equal(H.list(dir).filter(h => h.kind !== "named").length, 60);
 });
+
+test("a re-export moves the format's earlier files to Superseded and copies only this build's files", { skip: !kitReady && "no kit tools here", timeout: 600000 }, async () => {
+  const s = sampleWorkspace();
+  const kit = new K.Kit({ settings: {} });
+  const dest = path.join(tmp(), "Exports");
+  fs.mkdirSync(dest, { recursive: true });
+  fs.writeFileSync(path.join(dest, `${s.design}-sheet-v1.pdf`), "old");
+  const r = await kit.exportTo(s.ws, s.design, ["sheet"], dest, { print: true });
+  assert.equal(r.ok, true);
+  const now = fs.readdirSync(dest).sort();
+  assert.ok(now.includes(`${s.design}-sheet-v2.pdf`) && now.includes(`${s.design}-sheet-v2-print.pdf`), now.join(", "));
+  assert.deepEqual(fs.readdirSync(path.join(dest, "Superseded")), [`${s.design}-sheet-v1.pdf`]);
+});
+
+test("a piece whose words changed after approval is not shown as finished", () => {
+  const s = sampleWorkspace();
+  const dir = path.join(s.ws, s.design), f = path.join(dir, "content.md");
+  W.ensureBaseline(dir);
+  const fmt = W.listPieces(s.ws).pieces.find(x => x.slug === s.design).formats;
+  write(path.join(dir, ".prism", "state.json"), JSON.stringify({ exports: Object.fromEntries(fmt.map(x => [x.name, { content_version: 3, at: new Date().toISOString(), format_sha: "x" }])) }));
+  fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(/^version: .*$/m, "version: 3").replace("Cedar Hollow Family Services is", "Cedar Hollow, a county partner, is"));
+  const p = W.listPieces(s.ws).pieces.find(x => x.slug === s.design);
+  assert.equal(p.needsSignoff, true);
+  assert.notEqual(p.stage, "exported");
+  assert.equal(p.exportedUnapproved, true);
+});

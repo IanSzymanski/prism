@@ -52,10 +52,10 @@ const OUT = {
 // Exported copies get tidy names: a word Prism repeats so two outputs never share a tag (maple-ridge-brochure +
 // brochure) is said once (maple-ridge-brochure.pdf). The files in out/ keep the kit's own names.
 const cleanName = n => String(n).replace(/(^|-)([a-z0-9]+)(?:-\2)+(?=-|\.|$)/gi, "$1$2");
-function copyClean(from, to, renames = new Map(), top = true) {
+function copyClean(from, to, renames = new Map(), top = true, since = 0) {
   if (fs.statSync(from).isDirectory()) {
     fs.mkdirSync(to, { recursive: true });
-    for (const e of fs.readdirSync(from)) if (!e.startsWith(".")) { const n = cleanName(e); if (n !== e) renames.set(e, n); copyClean(path.join(from, e), path.join(to, n), renames, false); }
+    for (const e of fs.readdirSync(from)) if (!e.startsWith(".") && (!since || fs.statSync(path.join(from, e)).isDirectory() || fs.statSync(path.join(from, e)).mtimeMs >= since)) { const n = cleanName(e); if (n !== e) renames.set(e, n); copyClean(path.join(from, e), path.join(to, n), renames, false, since); }
     // Pages and captions in a folder name its other files (an email's images, a post's pictures): they follow the
     // tidy names too, so nothing in the copy points at a file that isn't there.
     if (top && renames.size) {
@@ -191,6 +191,7 @@ class Kit {
         const has = /^bleed:\s*(true|yes)\s*$/m.test(t);
         if (bleed !== has) fs.writeFileSync(f, require("./blocks").frontSet(t, "bleed", bleed ? "true" : null));
       }
+      const t0 = Date.now() - 2000;
       const { r, items } = await this.serial(dir, name, async () => {
         const r = await this.buildNow(ws, slug, name, onLine, scale === 2 ? ["--2x"] : []);
         const items = r.ok ? [r.target] : [];
@@ -202,9 +203,19 @@ class Kit {
       });
       const copied = [];
       if (r.ok) {
+        // An earlier export of this format in the same folder moves to Superseded, so the folder holds one current set.
+        const names = items.map(it => cleanName(path.basename(it)));
+        const stem = names[0] ? names[0].replace(/-v\d+.*$/, "").replace(/\.[^.]+$/, "") : null;
+        if (stem) for (const old of fs.readdirSync(dest)) {
+          if (names.includes(old) || !(old.startsWith(stem + "-v") || old.startsWith(stem + "."))) continue;
+          fs.mkdirSync(path.join(dest, "Superseded"), { recursive: true });
+          fs.rmSync(path.join(dest, "Superseded", old), { recursive: true, force: true });
+          fs.renameSync(path.join(dest, old), path.join(dest, "Superseded", old));
+        }
         for (const it of items) {
           const from = path.join(dir, it), to = path.join(dest, cleanName(path.basename(it)));
-          copyClean(from, to);
+          if (fs.existsSync(to) && fs.statSync(to).isDirectory()) fs.rmSync(to, { recursive: true, force: true });
+          copyClean(from, to, new Map(), true, fs.statSync(from).isDirectory() ? t0 : 0);
           copied.push(path.basename(to));
         }
       }

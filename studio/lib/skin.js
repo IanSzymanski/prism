@@ -55,7 +55,9 @@ body [data-wire-root] .wi{background:var(--prism-color-surface);border:1px solid
 body [data-wire-root] .wb{border:1px dashed transparent;border-radius:var(--prism-radius-card,10px);transition:border-color .12s}
 body [data-wire-root] [data-block]:hover>.wb,body [data-wire-root] .wb[data-block]:hover{border-color:color-mix(in srgb,var(--prism-color-accent) 45%,transparent)}
 body [data-wire-root] .wt{opacity:0;transition:opacity .12s;background:var(--prism-color-accent);color:#fff;letter-spacing:.06em}
-body [data-wire-root] [data-block]:hover .wt,body [data-wire-root] [data-studio-sel] .wt,body [data-wire-root] [data-studio-sel].wt{opacity:1}
+body [data-wire-root] [data-block]:hover>.wt,body [data-wire-root] [data-studio-sel]>.wt{opacity:1}
+body [data-wire-root] .wfl{opacity:0;transition:opacity .12s}
+body [data-wire-root] .wf:hover .wfl,body [data-wire-root] [data-studio-sel] .wfl{opacity:1}
 body [data-wire-root] .ca-dark,body [data-wire-root] .wcta.dark{background:linear-gradient(140deg,var(--prism-color-gradient-deep-2,#25104f),var(--prism-color-gradient-deep-1,#120826));color:var(--prism-color-text-dark,#eee);border:0}
 body [data-wire-root] .ca-dark .wx,body [data-wire-root] .ca-dark .wstrong{color:var(--prism-color-text-strong-dark,#fff)}
 body [data-wire-root] .ca-dark .wstrong em,body [data-wire-root] .ca-dark em{color:var(--prism-color-accent-dark,var(--prism-color-accent))}
@@ -63,7 +65,7 @@ body [data-wire-root] .ca-dark a.wlink{color:var(--prism-color-text-strong-dark,
 body [data-wire-root] .wcta:not(.ca-dark){background:var(--prism-color-band,#f3f3f3)}
 body [data-wire-root] a.wlink{color:var(--prism-color-accent);text-decoration-color:currentColor}
 body [data-wire-root] .wurl{display:none}
-body [data-wire-root] [data-studio-sel] .wurl{display:inline-block}
+body [data-wire-root] [data-studio-sel] .wurl{display:none}
 body [data-wire-root] .wbtn{background:var(--prism-color-accent);border-color:var(--prism-color-accent);color:#fff;border-radius:var(--prism-radius-button,8px)}
 body [data-wire-root] .wimg{background:var(--prism-color-band,#eee);color:var(--prism-color-text-muted);border-radius:var(--prism-radius-figure,12px)}
 body [data-wire-root] .wb:not(.wcta):not(.ca-dark):not(.wnote){padding:4px 0;border-color:transparent!important}

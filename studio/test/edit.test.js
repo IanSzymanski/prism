@@ -88,7 +88,7 @@ test("versions keep the words and formats, say what changed, and restore", () =>
   const c = H.changes(dir, id);
   const words = c.changed.find(x => x.file === "content.md");
   assert.deepEqual(words.title, { was: "How Cedar Hollow got its afternoons back", now: "How Cedar Hollow won back its afternoons" });
-  assert.equal(words.paragraphs, 2);
+  assert.equal(words.paragraphs, 1, "the headline is reported as the headline, not as a paragraph");
   assert.ok(c.changed.find(x => x.file === "formats/deck.md").added);
   assert.equal(H.list(dir)[0].label, "Before: Make the headline shorter");
   H.restore(dir, id);

@@ -21,7 +21,7 @@ const EDIT_CSS = `
 [data-image]{cursor:pointer}
 [data-image]>img[data-studio-photo]{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit}
 [data-studio-has-photo]>span{display:none}
-[data-studio-imgsel]{outline:2px solid #c47512 !important;outline-offset:3px}
+[data-studio-imgsel]{outline:2px solid #3b4bd8 !important;outline-offset:3px}
 [data-studio-flag]{box-shadow:0 0 0 2px #c47512 !important}
 [data-studio-break]{position:relative}
 [data-studio-break]::before{content:"Page " attr(data-studio-break) " starts here";position:absolute;left:-36px;right:-36px;top:-15px;border-top:2px dashed #d08a1e;padding-top:3px;font:600 9.5px/1 system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#a0610a;text-align:right;pointer-events:none;z-index:4}

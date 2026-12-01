@@ -13,6 +13,7 @@ const STUDIO_CONTEXT = [
   "The person reads your replies in Studio's chat panel and answers there. The question tool is not available: ask questions in plain text as short numbered options, one round at a time.",
   "Write for a designer, in plain words: say what changed in the piece (the headline, a paragraph, the sheet, the deck), never file names, paths, Markdown, boards, the kit or commands, unless the person asks for them.",
   "Keep replies short. When asked to shorten something, make it clearly shorter and say by how much.",
+  "When you change words that were already approved, end by saying the new version is waiting for approval in Studio (the Approve button on the Words tab), not that the person should say done.",
   "Design mode: Studio opens design-mode boards itself. When a piece's format files are ready, build every board from the piece folder with the kit's wire command (run.sh wire formats/NAME.md --out wire for each format), then say design mode is ready in Studio and that done builds the files.",
   "Publish a Claude Design canvas only when the person asks for Claude Design by name; record its link with the kit's state canvas command so Studio can open it.",
   "When Studio sends a design-mode report (lines starting MOVED, REMOVED, REORDER, EDITED, LINK, ADDED or NOT CARRIED), the moves and removals are already applied to the format file and vetted; apply the rest as the prism-produce skill's design session says, then rebuild the boards.",
