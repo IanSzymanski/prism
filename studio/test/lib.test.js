@@ -95,7 +95,9 @@ test("pieces are listed with their stage, checks, formats and title", () => {
   assert.equal(by(s.design).stage, "design");
   assert.deepEqual(by(s.design).formats.map(f => [f.name, f.kind, f.board]), [["carousel", "social", "none"], ["deck", "deck", "none"], ["sheet", "sheet", "none"]]);
   assert.equal(by(s.design).thumb, "images/cedar-hollow-hero.jpg");
-  assert.equal(by(s.quick).stage, "quick");
+  assert.equal(by(s.quick).stage, "design");
+  assert.equal(by(s.quick).quick, true);
+  assert.equal(by(s.fresh).stageLabel, "New");
   assert.equal(by(s.quick).title, "Quick flyer");
 });
 
@@ -118,6 +120,20 @@ test("a piece whose every format is exported at the current version reads as exp
   p = W.listPieces(s.ws).pieces.find(x => x.slug === s.design);
   assert.equal(p.stage, "design");
   assert.equal(p.formats.find(f => f.name === "deck").exported.current, false);
+});
+
+test("a piece is duplicated with its files but its own conversation and no canvas", () => {
+  const s = sampleWorkspace();
+  const dir = path.join(s.ws, s.design);
+  write(path.join(dir, ".prism", "state.json"), JSON.stringify({ canvas: { url: "https://claude.ai/artifact/abc" }, exports: {}, session: "open" }));
+  write(path.join(dir, ".prism", "studio-chat.jsonl"), '{"role":"user","text":"hi"}\n');
+  const copy = W.duplicatePiece(s.ws, s.design);
+  assert.equal(copy, `${s.design}-copy`);
+  const p = W.listPieces(s.ws).pieces.find(x => x.slug === copy);
+  assert.equal(p.title, "How Cedar Hollow got its afternoons back (copy)");
+  assert.equal(p.canvas, null);
+  assert.ok(!fs.existsSync(path.join(s.ws, copy, ".prism", "studio-chat.jsonl")));
+  assert.equal(p.formats.length, 3);
 });
 
 test("organization: pins, archive, collections", () => {

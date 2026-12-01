@@ -13,6 +13,8 @@ const DEFAULTS = {
   allowCommands: true,
   model: "",
   view: "grid",
+  theme: "system",
+  technical: false,
 };
 
 class Settings {

@@ -7,6 +7,7 @@ const SKIP_DIRS = new Set([".prism-kit", ".prism", ".git", "node_modules", "dist
 const TEXT_EXT = new Set([".md", ".txt", ".json", ".csv", ".html"]);
 const KIND_ORDER = ["html-email", "5x7", "sheet", "brochure", "deck", "carousel", "social", "stories", "story", "email", "blog", "illustration", "web", "motion"];
 const KIND_OF = { sheet: "sheet", brochure: "sheet", "5x7": "sheet", deck: "deck", social: "social", story: "social", stories: "social", carousel: "social", email: "social", "html-email": "email", blog: "blog", illustration: "illustration", web: "web", motion: "motion" };
+const DESCRIBE = { sheet: "Letter PDF", brochure: "Trifold brochure, Letter PDF", "5x7": "5 × 7 in card, PDF", deck: "16:9 PowerPoint deck", social: "Social posts, PNG", story: "Stories, 1080 × 1920 PNG", stories: "Stories, 1080 × 1920 PNG", carousel: "Carousel panels, PNG", email: "Email header images, PNG", "html-email": "HTML email", blog: "Blog post and header image", illustration: "Website illustration", web: "Website page", motion: "Animated film, made in Claude Motion" };
 const LABEL = { sheet: "Sheet", brochure: "Brochure", "5x7": "5x7 card", deck: "Deck", social: "Social posts", story: "Story", stories: "Stories", carousel: "Carousel", email: "Email header", "html-email": "HTML email", blog: "Blog post", illustration: "Website illustration", web: "Website page", motion: "Animated film" };
 
 const read = (f, fallback = null) => { try { return fs.readFileSync(f, "utf8"); } catch { return fallback; } };
@@ -47,6 +48,10 @@ function formatKind(name, fm = {}) {
   if (layout === "brochure" || layout === "5x7") return "sheet";
   const key = KIND_ORDER.find(k => name === k || name.startsWith(k + "-"));
   return key ? KIND_OF[key] : null;
+}
+function formatDescribe(name) {
+  const key = KIND_ORDER.find(k => name === k || name.startsWith(k + "-"));
+  return key ? DESCRIBE[key] : "Format file";
 }
 function formatLabel(name) {
   const key = KIND_ORDER.find(k => name === k || name.startsWith(k + "-"));
@@ -104,7 +109,7 @@ function formatsOf(dir) {
   return fs.readdirSync(fdir).filter(f => f.endsWith(".md") && !f.startsWith(".")).sort().map(f => {
     const name = f.slice(0, -3), text = read(path.join(fdir, f), "");
     const fm = frontMatter(text).data;
-    return { name, file: `formats/${f}`, kind: formatKind(name, fm), label: formatLabel(name), layout: fm.layout || null, hash: sha(text), mtime: mtime(path.join(fdir, f)) };
+    return { name, file: `formats/${f}`, kind: formatKind(name, fm), label: formatLabel(name), describe: formatDescribe(name), layout: fm.layout || null, hash: sha(text), mtime: mtime(path.join(fdir, f)) };
   });
 }
 
@@ -136,14 +141,19 @@ function thumbOf(dir) {
   const pick = (d, test) => { if (!isDir(d)) return null; const f = fs.readdirSync(d).filter(test).sort()[0]; return f ? path.join(d, f) : null; };
   const out = path.join(dir, "out");
   let t = pick(out, f => f.endsWith("-preview.png"));
-  if (!t && isDir(out)) for (const sub of fs.readdirSync(out).sort()) { t = pick(path.join(out, sub), f => /\.png$/i.test(f) && !/preview/.test(f)); if (t) break; }
+  if (!t && isDir(out)) for (const sub of fs.readdirSync(out).sort()) {
+    const d = path.join(out, sub);
+    t = pick(d, f => /-preview\.png$/i.test(f) && !/dark/i.test(f)) || pick(d, f => /\.png$/i.test(f) && !/dark|preview/i.test(f));
+    if (t) break;
+  }
   if (!t) t = pick(out, f => /\.png$/i.test(f));
+  if (!t) t = pick(path.join(dir, ".prism", "studio", "thumbs"), f => /\.png$/i.test(f));
   if (!t) t = pick(path.join(dir, "images"), f => /\.(jpe?g|png|webp)$/i.test(f));
   return t ? path.relative(dir, t).split(path.sep).join("/") : null;
 }
 
 const STAGES = ["new", "draft", "approved", "design", "exported"];
-const STAGE_LABEL = { new: "Material in", draft: "In proof", approved: "Approved", design: "In design", exported: "Exported", quick: "Quick" };
+const STAGE_LABEL = { new: "New", draft: "In proof", approved: "Approved", design: "In design", exported: "Exported" };
 
 function summary(ws, slug, org) {
   const dir = path.join(ws, slug);
@@ -160,12 +170,15 @@ function summary(ws, slug, org) {
     f.board = boardStatus(dir, f);
     f.exported = rec ? { version: rec.content_version, at: rec.at, current: rec.content_version === version && rec.format_sha === f.hash.slice(0, 16) } : null;
   }
+  // One status for every piece. A quick piece (formats and no proofed words) is in design until its files are built.
+  const built = formats.filter(f => f.kind && f.kind !== "motion");
+  const allBuilt = built.length > 0 && built.every(f => f.exported && f.exported.current);
   let stage;
   if (!content && !formats.length) stage = "new";
-  else if (!content) stage = "quick";
+  else if (!content) stage = allBuilt ? "exported" : "design";
   else if (String(fm.status).toLowerCase() !== "approved") stage = "draft";
   else if (!formats.length) stage = "approved";
-  else stage = formats.filter(f => f.kind !== "motion").every(f => f.exported && f.exported.current) ? "exported" : "design";
+  else stage = allBuilt ? "exported" : "design";
   const firstHeading = (/^#{1,2}\s+(.+)$/m.exec(body) || [])[1];
   const title = plain(fm.title) || (brief && brief.title) || plain(formats.length ? frontMatter(read(path.join(dir, formats[0].file), "")).data.title : "") || plain(firstHeading) || slug;
   const updated = Math.max(mtime(dir), mtime(path.join(dir, "content.md")), mtime(path.join(dir, "log.md")), mtime(path.join(dir, "out")), ...formats.map(f => f.mtime));
@@ -173,7 +186,7 @@ function summary(ws, slug, org) {
     slug, title, subtitle: plain(fm.subtitle) || null, brand: fm.brand || (brief && brief.brand) || null,
     status: fm.status || null, version, figures: fm.figures || null, package: fm.package || null,
     exportsWanted: Array.isArray(fm.exports) ? fm.exports : (brief && brief.outputs) || [],
-    stage, stageLabel: STAGE_LABEL[stage], checks,
+    stage, stageLabel: STAGE_LABEL[stage], checks, quick: !content && formats.length > 0,
     formats: formats.map(({ hash, ...f }) => f),
     canvas: state && state.canvas && state.canvas.url ? state.canvas.url : null,
     session: state ? state.session : "none",
@@ -424,6 +437,20 @@ function findPrismFolders(roots, { maxDepth = 4, limit = 60, deadline = Date.now
   return found;
 }
 
+// A copy of a piece as a new piece beside it: same words, formats and files, its own conversation and no canvas link.
+function duplicatePiece(ws, slug) {
+  const from = resolvePiece(ws, slug);
+  const to = uniqueSlug(ws, `${slug}-copy`);
+  fs.cpSync(from, path.join(ws, to), { recursive: true, filter: src => !/[\\/]\.prism[\\/](studio[\\/](history|turns)|studio-chat\.jsonl|studio-claude\.json)/.test(src) });
+  const dir = path.join(ws, to);
+  const c = path.join(dir, "content.md"), b = path.join(dir, ".prism", "studio-brief.json");
+  if (exists(c)) fs.writeFileSync(c, read(c).replace(/^title:\s*(.*)$/m, (m, t) => `title: ${t.replace(/["']?$/, "")} (copy)${/["']$/.test(t) ? t.slice(-1) : ""}`));
+  if (exists(b)) { try { const j = JSON.parse(read(b)); j.title = `${j.title} (copy)`; fs.writeFileSync(b, JSON.stringify(j, null, 1)); } catch { /* keep */ } }
+  const st = path.join(dir, ".prism", "state.json");
+  if (exists(st)) { try { const j = JSON.parse(read(st)); j.canvas = null; j.session = "none"; j.coop = null; fs.writeFileSync(st, JSON.stringify(j, null, 1)); } catch { /* keep */ } }
+  return to;
+}
+
 function createWorkspace(dir) {
   fs.mkdirSync(path.join(dir, ".prism"), { recursive: true });
   if (!exists(orgFile(dir))) writeOrg(dir, { collections: [], pinned: [], archived: [] });
@@ -433,5 +460,5 @@ function createWorkspace(dir) {
 module.exports = {
   frontMatter, formatKind, formatLabel, kebab, isPiece, isWorkspace, readOrg, updateOrg, listPieces, summary, pieceDetail,
   resolvePiece, inside, createPiece, briefPrompt, addFiles, locate, importPath, search, findPrismFolders, createWorkspace,
-  uniqueSlug, boardStatus, STAGES, STAGE_LABEL,
+  uniqueSlug, boardStatus, duplicatePiece, formatDescribe, STAGES, STAGE_LABEL,
 };

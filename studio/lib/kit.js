@@ -118,6 +118,50 @@ class Kit {
     return { ok: verified, step: verified ? "done" : "verify", target, tag };
   }
 
+  // The real file in the brand, rebuilt after each design edit for the preview beside the board. It goes to the piece's
+  // .prism/studio/preview/, never to out/, and records no export: delivered files only come from an export.
+  async preview(ws, slug, name, onLine = () => {}) {
+    const dir = W.resolvePiece(ws, slug);
+    const file = path.join(dir, "formats", `${name}.md`);
+    if (!fs.existsSync(file)) throw new Error(`formats/${name}.md doesn't exist`);
+    const kind = W.formatKind(name, W.frontMatter(fs.readFileSync(file, "utf8")).data);
+    if (!kind || !OUT[kind] || kind === "deck") return { ok: false, kind, reason: kind === "deck" ? "Decks open in PowerPoint or Keynote; export the deck to see it." : "This format has no preview." };
+    const rel = kind === "sheet" ? `.prism/studio/preview/${name}.pdf` : `.prism/studio/preview/${name}`;
+    const abs = path.join(dir, rel);
+    if (kind !== "sheet") fs.rmSync(abs, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    const r = await this.runKit(ws, [kind, `formats/${name}.md`, rel], { cwd: dir, onLine });
+    if (r.code !== 0) return { ok: false, kind, error: r.lines.map(l => l.text).filter(t => t.trim()).slice(-6).join("\n") };
+    const files = kind === "sheet" ? [rel] : (fs.existsSync(abs) ? fs.readdirSync(abs).filter(f => /\.(png|html)$/i.test(f) && !/preview|-dark\.png$/i.test(f)).sort().map(f => `${rel}/${f}`) : []);
+    return { ok: true, kind, files, at: Date.now() };
+  }
+
+  // Export: build and verify each chosen format (which records the export, as the produce skill does), add the white
+  // print copy of page formats when asked, and copy the finished files into a folder the person chose.
+  async exportTo(ws, slug, names, dest, { print = false } = {}, onLine = () => {}) {
+    const dir = W.resolvePiece(ws, slug);
+    fs.mkdirSync(dest, { recursive: true });
+    const results = [];
+    for (const name of names) {
+      const r = await this.build(ws, slug, name, onLine);
+      const copied = [];
+      if (r.ok) {
+        const items = [r.target];
+        if (print && W.formatKind(name, W.frontMatter(fs.readFileSync(path.join(dir, "formats", `${name}.md`), "utf8")).data) === "sheet") {
+          const p = await this.runKit(ws, ["sheet", `formats/${name}.md`, `out/${r.tag}-print.pdf`, "--print"], { cwd: dir, onLine });
+          if (p.code === 0) items.push(`out/${r.tag}-print.pdf`);
+        }
+        for (const it of items) {
+          const from = path.join(dir, it), to = path.join(dest, path.basename(it));
+          fs.cpSync(from, to, { recursive: true });
+          copied.push(path.basename(it));
+        }
+      }
+      results.push({ name, ok: r.ok, step: r.step, copied, log: r.log });
+    }
+    return { ok: results.every(r => r.ok), results, dest };
+  }
+
   // Design-mode boards for one or more formats, written to <piece>/wire/<format>/ (no canvas).
   async boards(ws, slug, names, onLine) {
     const dir = W.resolvePiece(ws, slug);

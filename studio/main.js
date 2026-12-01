@@ -7,6 +7,9 @@ const E = require("./lib/env");
 const { Kit } = require("./lib/kit");
 const { Claude, detect, handoff } = require("./lib/claude");
 const { Settings } = require("./lib/settings");
+const H = require("./lib/history");
+const T = require("./lib/textedit");
+const Bk = require("./lib/blocks");
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -18,6 +21,7 @@ const resources = app.isPackaged ? process.resourcesPath : null;
 const isMac = process.platform === "darwin";
 let win = null, settings, kit, claude, watcher = null, ws = null;
 const pendingOpen = [];
+const exportDests = new Set();
 let taskSeq = 0;
 
 if (process.env.PRISM_STUDIO_USER_DATA) app.setPath("userData", process.env.PRISM_STUDIO_USER_DATA);
@@ -25,6 +29,120 @@ if (!process.env.PRISM_STUDIO_TEST && !app.requestSingleInstanceLock()) app.quit
 
 const send = (channel, data) => { if (win && !win.isDestroyed()) win.webContents.send(channel, data); };
 const need = () => { if (!ws) throw new Error("Open a workspace first."); return ws; };
+const pieceDir = slug => W.resolvePiece(need(), slug);
+const readF = f => { try { return fs.readFileSync(f, "utf8"); } catch { return null; } };
+
+// ---- boards, their thumbnails and previews --------------------------------------------------------------------------------
+// A picture of a board for the library and format cards, drawn off screen with scripts off.
+async function boardThumb(slug, name) {
+  const b = B.load(ws, slug, name);
+  if (!b.exists) return null;
+  const clean = String(b.root).replace(/<script[\s\S]*?<\/script>/gi, "").replace(/\son\w+="[^"]*"/gi, "");
+  const h = Math.min(b.height, Math.round(b.width * 1.3));
+  const w = new BrowserWindow({ show: false, width: b.width, height: h, webPreferences: { offscreen: true, sandbox: true, javascript: false } });
+  try {
+    await w.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(`<!doctype html><html><head><meta charset="utf-8"><style>${b.style}</style><style>.wlayout{display:none}html,body{background:#fff;overflow:hidden}::-webkit-scrollbar{display:none}</style></head><body>${clean}</body></html>`));
+    await new Promise(r => setTimeout(r, 120));
+    const img = (await w.webContents.capturePage()).resize({ width: 520 });
+    const out = path.join(pieceDir(slug), ".prism", "studio", "thumbs", `${name}.png`);
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, img.toPNG());
+    return out;
+  } finally { w.destroy(); }
+}
+async function refreshBoards(slug, names, onLine) {
+  const list = await kit.boards(ws, slug, names, onLine);
+  for (const n of list) await boardThumb(slug, n).catch(() => {});
+  return list;
+}
+// Pieces with formats but no picture yet get board thumbnails in the background, one at a time.
+let warming = false;
+async function warmThumbs() {
+  if (warming || !ws) return;
+  warming = true;
+  try {
+    for (const p of W.listPieces(ws).pieces) {
+      if (p.thumb || !p.formats.some(f => f.kind && f.kind !== "motion")) continue;
+      await refreshBoards(p.slug, p.formats.filter(f => f.kind && f.kind !== "motion").map(f => f.name)).catch(() => {});
+      send("ws:changed", { slugs: [p.slug] });
+    }
+  } finally { warming = false; }
+}
+const previewing = new Map();
+function previewSoon(slug, name) {
+  const key = `${slug}/${name}`;
+  if (previewing.get(key)) { previewing.set(key, "again"); return; }
+  previewing.set(key, "running");
+  send("preview", { slug, name, state: "building" });
+  kit.preview(ws, slug, name).then(r => send("preview", { slug, name, state: "done", ...r }), e => send("preview", { slug, name, state: "done", ok: false, error: e.message }))
+    .finally(() => { const again = previewing.get(key) === "again"; previewing.delete(key); if (again) previewSoon(slug, name); });
+}
+function previewInfo(slug, name) {
+  const dir = pieceDir(slug);
+  const fmt = path.join(dir, "formats", `${name}.md`);
+  const kind = W.formatKind(name, W.frontMatter(readF(fmt) || "").data);
+  const base = path.join(dir, ".prism", "studio", "preview");
+  const pdf = path.join(base, `${name}.pdf`), folder = path.join(base, name);
+  let files = [], at = 0;
+  if (fs.existsSync(pdf)) { files = [`.prism/studio/preview/${name}.pdf`]; at = fs.statSync(pdf).mtimeMs; }
+  else if (fs.existsSync(folder)) { files = fs.readdirSync(folder).filter(f => /\.(png|html)$/i.test(f) && !/preview|-dark\.png$/i.test(f)).sort().map(f => `.prism/studio/preview/${name}/${f}`); at = fs.statSync(folder).mtimeMs; }
+  const fresh = !!files.length && at >= fs.statSync(fmt).mtimeMs;
+  return { kind, files, fresh, building: previewing.has(`${slug}/${name}`) };
+}
+
+// ---- design edits ------------------------------------------------------------------------------------------------------
+const pendingFile = slug => path.join(pieceDir(slug), ".prism", "studio", "pending.json");
+const readPending = slug => { try { return JSON.parse(readF(pendingFile(slug))) || []; } catch { return []; } };
+const writePending = (slug, list) => { fs.mkdirSync(path.dirname(pendingFile(slug)), { recursive: true }); fs.writeFileSync(pendingFile(slug), JSON.stringify(list, null, 1)); };
+const appendLog = (slug, line) => { try { fs.appendFileSync(path.join(pieceDir(slug), "log.md"), `\n- ${new Date().toISOString().slice(0, 10)} · Studio: ${line}\n`); } catch { /* no log */ } };
+
+// Wording typed on a board, written into the format file, content.md and every format carrying it, then vetted.
+async function applyWording(slug, name, items, snapId) {
+  const dir = pieceDir(slug);
+  const rel = ["content.md", ...fs.readdirSync(path.join(dir, "formats")).filter(f => f.endsWith(".md")).map(f => `formats/${f}`)];
+  const files = Object.fromEntries(rel.map(f => [f, readF(path.join(dir, f))]).filter(([, t]) => t != null));
+  const applied = [], pending = [], touched = new Set();
+  for (const it of items) {
+    const m = /^(\S+)\nwas: ([\s\S]*)\nnow: ([\s\S]*)$/.exec(it.text);
+    if (!m) continue;
+    const [, block, was, now] = m;
+    const r = T.plan(files, `formats/${name}.md`, was, now);
+    if (r.reason === "no change") continue;
+    if (r.reason) { pending.push({ format: name, block, was, now, reason: r.reason }); continue; }
+    for (const [f, t] of Object.entries(r.changes)) { files[f] = t; touched.add(f); }
+    applied.push({ block, was: r.edit.oldSpan, now: r.edit.newSpan, files: Object.keys(r.changes) });
+  }
+  for (const f of touched) fs.writeFileSync(path.join(dir, f), files[f]);
+  for (const f of touched) {
+    const was = path.join(H.histDir(dir), snapId, f);
+    if (fs.existsSync(was)) await kit.runKit(ws, ["vet", f, "--was", path.relative(dir, was), "--fix"], { cwd: dir }).catch(() => {});
+  }
+  if (applied.length) appendLog(slug, `design-mode wording in ${name} (${applied.map(a => `"${a.was.trim() || "…"}" → "${a.now.trim()}"`).join("; ")}), in ${[...touched].join(", ")}`);
+  if (pending.length) writePending(slug, [...readPending(slug).filter(p => p.format !== name), ...pending]);
+  return { applied, pending, touched: [...touched] };
+}
+
+function summarize(report, wording) {
+  const n = t => report.filter(r => r.type === t).length;
+  return { moved: n("MOVED") + n("REORDER"), removed: n("REMOVED"), edited: wording.applied.length, pending: wording.pending.length, added: n("ADDED"), links: n("LINK"), styling: n("NOT CARRIED") };
+}
+const blockMd = (slug, name, id) => {
+  const j = JSON.parse(readF(path.join(pieceDir(slug), "wire", name, "wire.json")) || "{}");
+  const b = (j.blocks || []).find(x => x.id === id);
+  if (!b) throw new Error("That block changed since the board was built. Refresh the board and try again.");
+  return b.md;
+};
+async function changeFormat(slug, name, label, fn) {
+  const dir = pieceDir(slug), file = path.join(dir, "formats", `${name}.md`);
+  const snap = H.snapshot(dir, label, "design");
+  const next = fn(readF(file));
+  if (next && next.needs) return { ok: false, needs: next.needs };
+  fs.writeFileSync(file, typeof next === "string" ? next : next.text);
+  appendLog(slug, `design mode, ${name}: ${label.replace(/^Before /, "")}`);
+  await refreshBoards(slug, [name]);
+  previewSoon(slug, name);
+  return { ok: true, snapshot: snap };
+}
 
 function tools() {
   const s = settings.get();
@@ -59,7 +177,7 @@ function openWorkspace(dir) {
   settings.remember(dir);
   watch(dir);
   if (win) win.setTitle(`${path.basename(dir)} · Prism Studio`);
-  kit.sync(dir).catch(e => send("toast", { kind: "error", text: e.message }));
+  kit.sync(dir).then(() => warmThumbs()).catch(e => send("toast", { kind: "error", text: e.message }));
   return { workspace: dir, name: path.basename(dir) };
 }
 
@@ -109,7 +227,14 @@ const handlers = {
   "ws:open": (_e, dir) => openWorkspace(dir),
   "ws:forget": (_e, dir) => { settings.forget(dir); return settings.get(); },
   "pieces:list": () => W.listPieces(need()),
-  "piece:get": (_e, slug) => W.pieceDetail(need(), slug),
+  "piece:get": (_e, slug) => {
+    const d = W.pieceDetail(need(), slug);
+    d.pending = readPending(slug);
+    d.history = H.list(d.dir).slice(0, 30);
+    const missing = d.formats.filter(f => f.board === "fresh" && !fs.existsSync(path.join(d.dir, ".prism", "studio", "thumbs", `${f.name}.png`)));
+    if (missing.length) Promise.all(missing.map(f => boardThumb(slug, f.name).catch(() => {}))).then(() => send("ws:changed", { slugs: [slug] }));
+    return d;
+  },
   "piece:create": (_e, opts) => {
     const slug = W.createPiece(need(), opts || {});
     return { slug, prompt: W.briefPrompt(W.pieceDetail(ws, slug).brief) };
@@ -156,7 +281,7 @@ const handlers = {
     for (const n of names) results.push({ name: n, ...(await kit.build(ws, slug, n, onLine)) });
     return { ok: results.every(r => r.ok), results };
   }),
-  "kit:boards": (_e, slug, names) => task("Build design-mode boards", slug, onLine => kit.boards(need(), slug, names, onLine).then(list => ({ ok: true, list }))),
+  "kit:boards": (_e, slug, names) => task("Build design-mode boards", slug, onLine => refreshBoards(slug, names, onLine).then(list => ({ ok: true, list }))),
   "kit:sample": () => task("Add the sample piece", null, async onLine => {
     const w = need();
     const r = await kit.runKit(w, ["tutorial", "--out", w], { onLine });
@@ -167,24 +292,140 @@ const handlers = {
     if (slug) await kit.boards(w, slug, null, onLine);
     return { ok: true, slug };
   }),
-  "board:build": (_e, slug, names) => kit.boards(need(), slug, names),
+  "board:build": (_e, slug, names) => refreshBoards(slug, names),
   "board:load": (_e, slug, name) => B.load(need(), slug, name),
   "board:save": async (_e, slug, name, root, opts = {}) => {
+    const dir = pieceDir(slug);
+    const snap = H.snapshot(dir, opts.label || `Before design edits to ${name}`, "design");
     const file = B.saveEdited(need(), slug, name, root);
     const r = await kit.readBack(ws, slug, name, file, { confirmRemovals: !!opts.confirmRemovals });
-    if (r.code === 0) await kit.boards(ws, slug, [name]);
+    if (r.code !== 0) return { ...r, snapshot: snap, summary: null };
+    const wording = await applyWording(slug, name, r.report.filter(x => x.type === "EDITED"), snap);
+    const others = wording.touched.filter(f => f.startsWith("formats/") && f !== `formats/${name}.md`).map(f => path.basename(f, ".md"))
+      .filter(n => fs.existsSync(path.join(dir, "wire", n)));
+    await refreshBoards(slug, [name, ...others]);
+    previewSoon(slug, name);
+    return { ...r, snapshot: snap, wording, summary: summarize(r.report, wording) };
+  },
+  "board:variant": (_e, slug, name, blockId, key, value) => changeFormat(slug, name, `Before changing the ${key} of a block`, text => Bk.replaceBlock(text, blockMd(slug, name, blockId), Bk.applyVariant(blockMd(slug, name, blockId), key, value))),
+  "board:variants": (_e, slug, name, blockId) => { try { return Bk.variantsFor(blockMd(slug, name, blockId)); } catch { return null; } },
+  "board:front": (_e, slug, name, key, value) => {
+    if (!["hero"].includes(key)) throw new Error("That page setting can't be changed here.");
+    return changeFormat(slug, name, `Before changing the title band to ${value || "regular"}`, text => Bk.frontSet(text, key, value || null));
+  },
+  "board:page": (_e, slug, name) => {
+    const dir = pieceDir(slug), fm = W.frontMatter(readF(path.join(dir, "formats", `${name}.md`)) || "").data;
+    return { layout: fm.layout || "standard", hero: fm.hero || "", kind: W.formatKind(name, fm) };
+  },
+  "board:layout": (_e, slug, name, layout) => {
+    const dir = pieceDir(slug);
+    const imgs = fs.existsSync(path.join(dir, "formats", "images")) ? fs.readdirSync(path.join(dir, "formats", "images")).filter(f => /\.(jpe?g|png|webp)$/i.test(f) && !/logo/i.test(f)).map(f => `images/${f}`) : [];
+    return changeFormat(slug, name, `Before switching the page to the ${layout} layout`, text => Bk.setLayout(text, layout, { images: imgs }));
+  },
+  "board:image": async (_e, slug, name, oldPath) => {
+    const r = await dialog.showOpenDialog(win, { title: "Replace image", properties: ["openFile"], filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "webp"] }] });
+    if (r.canceled) return { ok: false, canceled: true };
+    const dir = pieceDir(slug);
+    const [base] = W.addFiles(ws, slug, [r.filePaths[0]], "images");
+    fs.mkdirSync(path.join(dir, "formats", "images"), { recursive: true });
+    fs.copyFileSync(path.join(dir, "images", base), path.join(dir, "formats", "images", base));
+    const fresh = `images/${base}`;
+    return changeFormat(slug, name, `Before replacing ${path.basename(oldPath)}`, text => {
+      if (!text.includes(oldPath)) throw new Error("That picture isn't in this format file any more. Refresh the board.");
+      return text.split(oldPath).join(fresh);
+    });
+  },
+  "kit:layouts": async (_e, slug, name) => {
+    const dir = pieceDir(slug);
+    const brand = W.frontMatter(readF(path.join(dir, "content.md")) || "").data.brand || ((await kit.brands(ws).catch(() => [])).find(b => b.default) || {}).id;
+    const fmt = W.formatKind(name, W.frontMatter(readF(path.join(dir, "formats", `${name}.md`)) || "").data);
+    if (fmt !== "sheet" || /^(brochure|5x7)/.test(name)) return [];
+    const list = await kit.json(ws, ["layouts", "--brand", brand, "--format", "sheet"]).catch(() => ({}));
+    return Object.entries(list).map(([id, l]) => ({ id, name: l.name, use: l.use, when: l.when, from: l.from, needs: l.needs || [] }));
+  },
+  "board:pending": (_e, slug) => readPending(slug),
+  "board:pendingClear": (_e, slug, format) => { writePending(slug, format ? readPending(slug).filter(p => p.format !== format) : []); return true; },
+  "preview:get": (_e, slug, name) => previewInfo(slug, name),
+  "preview:build": (_e, slug, name) => { previewSoon(slug, name); return true; },
+  "history:list": (_e, slug) => H.list(pieceDir(slug)),
+  "history:changes": (_e, slug, id) => H.changes(pieceDir(slug), id),
+  "history:restore": async (_e, slug, id) => {
+    const dir = pieceDir(slug);
+    const r = H.restore(dir, id);
+    const names = W.pieceDetail(ws, slug).formats.filter(f => f.kind && f.kind !== "motion" && fs.existsSync(path.join(dir, "wire", f.name))).map(f => f.name);
+    if (names.length) await refreshBoards(slug, names).catch(() => {});
     return r;
+  },
+  "export:choose": async (_e, slug) => {
+    const title = W.pieceDetail(need(), slug).title.replace(/[\\/:*?"<>|]+/g, "").slice(0, 80);
+    const r = await dialog.showSaveDialog(win, { title: "Export to a folder", defaultPath: path.join(app.getPath("documents"), title), buttonLabel: "Export here", properties: ["createDirectory"] });
+    return r.canceled ? null : r.filePath;
+  },
+  "export:reveal": (_e, dest) => { if (!exportDests.has(dest)) throw new Error("Studio only opens folders it exported to."); return shell.openPath(dest); },
+  "export:run": (_e, slug, names, dest, opts = {}) => task(`Export ${names.length === 1 ? names[0] : `${names.length} formats`}`, slug, async onLine => {
+    exportDests.add(dest);
+    const r = await kit.exportTo(need(), slug, names, dest, opts, onLine);
+    if (r.ok) appendLog(slug, `exported ${names.join(", ")} to ${dest}`);
+    return r;
+  }),
+  "piece:duplicate": (_e, slug) => W.duplicatePiece(need(), slug),
+  "piece:trash": async (_e, slug) => { const dir = pieceDir(slug); await shell.trashItem(dir); W.updateOrg(ws, { type: "forget", slug }); return true; },
+  "words:flag": (_e, slug, n, action) => {
+    const dir = pieceDir(slug), f = path.join(dir, "content.md");
+    let text = readF(f), i = 0, done = false;
+    H.snapshot(dir, action === "cut" ? `Before cutting flagged sentence ${n}` : `Before keeping flagged sentence ${n}`, "words");
+    text = text.replace(/([^.!?\n]*[.!?]["”’)]?)?\s*<!--\s*CHECK:[\s\S]*?-->/g, (m, sentence) => {
+      if (++i !== n) return m;
+      done = true;
+      return action === "cut" ? "" : (sentence || "");
+    });
+    if (!done) throw new Error("That flag isn't in the words any more.");
+    fs.writeFileSync(f, text.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n"));
+    appendLog(slug, `${action === "cut" ? "cut" : "kept"} the sentence the reviewer flagged (check ${n})`);
+    return true;
+  },
+  "words:edit": (_e, slug, start, end, textIn) => {
+    const dir = pieceDir(slug), f = path.join(dir, "content.md");
+    const lines = readF(f).split("\n");
+    if (!(start >= 0 && end > start && end <= lines.length)) throw new Error("That paragraph moved; reopen the words and try again.");
+    H.snapshot(dir, "Before editing a paragraph of the words", "words");
+    lines.splice(start, end - start, ...String(textIn).replace(/\r\n/g, "\n").trim().split("\n"));
+    fs.writeFileSync(f, lines.join("\n"));
+    appendLog(slug, "edited a paragraph of the words in Studio");
+    return true;
+  },
+  "ws:sample": async () => {
+    let dir = path.join(app.getPath("documents"), "Prism Sample"), n = 2;
+    while (fs.existsSync(dir) && fs.readdirSync(dir).length) dir = path.join(app.getPath("documents"), `Prism Sample ${n++}`);
+    fs.mkdirSync(dir, { recursive: true });
+    const w = openWorkspace(dir);
+    handlers["kit:sample"]();
+    return w;
   },
   "claude:status": () => detect(settings.get()),
   "claude:send": (_e, slug, text) => {
-    const dir = slug ? W.resolvePiece(need(), slug) : need();
-    return claude.send({ ws, dir, text, onEvent: ev => send("claude", { slug: slug || null, ...ev }) });
+    const dir = slug ? pieceDir(slug) : need();
+    const snap = slug ? H.snapshot(dir, `Before: ${String(text).split("\n")[0].slice(0, 70)}`, "claude") : null;
+    return claude.send({ ws, dir, text, onEvent: async ev => {
+      if (ev.kind === "closed" && slug && snap) {
+        const ch = H.changes(dir, snap);
+        if (ch && ch.changed.length) {
+          const entry = { role: "changes", snapshot: snap, changed: ch.changed };
+          try { fs.appendFileSync(require("./lib/claude").chatFile(dir), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n"); } catch { /* chat file gone */ }
+          send("claude", { slug, kind: "changes", ...entry });
+          const names = ch.changed.filter(c => c.kind === "format" && !c.removed).map(c => path.basename(c.file, ".md")).filter(n => fs.existsSync(path.join(dir, "wire", n)));
+          if (names.length) refreshBoards(slug, names).then(() => send("ws:changed", { slugs: [slug] })).catch(() => {});
+        }
+      }
+      send("claude", { slug: slug || null, ...ev });
+    } });
   },
+  "claude:undo": async (_e, slug, id) => handlers["history:restore"](_e, slug, id),
   "claude:stop": (_e, slug) => claude.stop(slug ? W.resolvePiece(need(), slug) : need()),
   "claude:running": (_e, slug) => claude.isRunning(slug ? W.resolvePiece(need(), slug) : need()),
   "claude:handoff": (_e, slug, text) => { const t = handoff(need(), slug, text); clipboard.writeText(t); return t; },
   "clipboard:write": (_e, text) => { clipboard.writeText(String(text)); return true; },
-  "settings:set": (_e, patch) => { const s = settings.set(patch); tools(); return s; },
+  "settings:set": (_e, patch) => { const s = settings.set(patch); tools(); nativeTheme.themeSource = s.theme || "system"; return s; },
   "open:external": (_e, link) => {
     if (!/^https:\/\//i.test(String(link))) throw new Error("Only https links open from Studio.");
     return shell.openExternal(link);
@@ -225,7 +466,7 @@ function createWindow() {
     width: 1380, height: 880, minWidth: 980, minHeight: 620, show: false,
     title: "Prism Studio", backgroundColor: nativeTheme.shouldUseDarkColors ? "#12141a" : "#f5f6f8",
     titleBarStyle: isMac ? "hiddenInset" : "default", trafficLightPosition: { x: 16, y: 18 },
-    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true },
+    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true, plugins: true },
   });
   win.once("ready-to-show", () => win.show());
   win.webContents.on("will-navigate", e => e.preventDefault());
@@ -244,6 +485,7 @@ app.on("second-instance", (_e, argv) => {
 
 app.whenReady().then(() => {
   settings = new Settings(app.getPath("userData"));
+  nativeTheme.themeSource = settings.get().theme || "system";
   if (process.env.PRISM_STUDIO_WORKSPACE) settings.set({ workspace: process.env.PRISM_STUDIO_WORKSPACE });
   tools();
   protocol.handle("app", req => {
