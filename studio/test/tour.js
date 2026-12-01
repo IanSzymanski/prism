@@ -56,6 +56,13 @@ async function workspace() {
     console.log("built", slug, name, r.ok ? "ok" : "FAILED " + (r.error || r.step));
   }
   await kit.boards(ws, ch, ["sheet", "deck", "carousel"]);
+  // A teammate's comments, as they'd be after a review pass: one on the words, one on the sheet's closing card.
+  const at = new Date(Date.now() - 3 * 3600e3).toISOString();
+  fs.mkdirSync(path.join(dir, ".prism"), { recursive: true });
+  fs.writeFileSync(path.join(dir, ".prism", "studio-comments.json"), JSON.stringify([
+    { id: "c1", target: { kind: "words", anchor: "Cedar Hollow Family Services is a mid-sized family services agency covering three rural counties." }, author: "Priya Shah", at, text: "Can we say how many caseworkers up front? Readers skim this part.", replies: [], resolved: false },
+    { id: "c2", target: { kind: "layout", format: "sheet", block: "b14", anchor: "Case Amplify See it with your team", label: "Closing card" }, author: "Priya Shah", at, text: "Could the closing card sit centered? It feels heavy full width.", replies: [{ author: "Jordan Lee", at, text: "Agree, and keep the QR code." }], resolved: false },
+  ], null, 1));
   W.updateOrg(ws, { type: "pin", slug: ch });
   const q4 = W.updateOrg(ws, { type: "collection.create", name: "Q4 case studies" }).result;
   for (const s of [ch, sup, deck]) W.updateOrg(ws, { type: "collection.add", id: q4, slug: s });
@@ -124,11 +131,13 @@ async function launch(env) {
 
   const ws = await workspace();
   const ud = tmp();
-  fs.writeFileSync(path.join(ud, "settings.json"), JSON.stringify({ claudePath: fakeClaude() }));
+  fs.writeFileSync(path.join(ud, "settings.json"), JSON.stringify({ claudePath: fakeClaude(), name: "Alex Rivera" }));
   const { app, page } = await launch({ PRISM_STUDIO_USER_DATA: ud, PRISM_STUDIO_WORKSPACE: ws });
   try {
     await page.waitForSelector(".card");
     await page.waitForFunction(() => /Case Amplify/.test(document.querySelector(".side").textContent), null, { timeout: 30000 });
+    // Pieces without a picture yet get one in the background; the library is shown once they have.
+    await page.waitForFunction(() => [...document.querySelectorAll(".card")].filter(c => !c.querySelector("img")).length <= 1, null, { timeout: 90000 }).catch(() => {});
     await shot(page, "library", "Library", "A workspace with nine pieces at different stages (in proof, in design, built). Thumbnails are the real built files.");
     await page.click("[data-act=layout][data-v=list]");
     await shot(page, "library-list", "Library, list view", "The same library as a list.");
@@ -165,16 +174,41 @@ async function launch(env) {
     await page.fill("#say", "Make the headline shorter.");
     await page.click("[data-act=send]");
     await page.waitForSelector(".changes", { timeout: 20000 });
-    await page.waitForFunction(() => /Afternoons back/.test(document.querySelector(".phead h1").textContent), null, { timeout: 15000 });
+    await page.waitForFunction(() => /not approved/.test(document.querySelector(".phead").textContent), null, { timeout: 15000 });
+    // The formats' pictures rebuild from the changed files; wait as a person would for them to settle.
+    await page.waitForTimeout(3000);
+    await page.waitForFunction(() => !document.querySelector(".fth .upd"), null, { timeout: 120000 }).catch(() => {});
+    await page.waitForTimeout(1500);
     await shot(page, "assistant", "Asking for a change", "Typed a change request in the assistant panel on the right and sent it.");
+
+    await page.click(".tabs button[data-v=words]");
+    await page.waitForSelector(".sincebox");
+    await shot(page, "words-changed", "The words after a change", "Opened the Words tab after the assistant's change.");
+    await page.click("[data-act=compare-approved]");
+    await page.waitForSelector(".diff");
+    await shot(page, "compare", "Comparing versions", "Clicked Compare with v2 on the Words tab.");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".dialog", { state: "detached" });
+    await page.evaluate(() => { const t = document.querySelector(".cthread"); if (t) t.scrollIntoView({ block: "center" }); });
+    await page.waitForTimeout(300);
+    await shot(page, "comments", "A comment on the words", "Scrolled to a paragraph a teammate commented on.");
+    await page.click(".cthread [data-cm=reply]");
+    await page.keyboard.type("Added the 38 caseworkers to the first sentence. Does that work?");
+    await page.click(".cthread .ccomp [data-cm=post]");
+    await page.waitForFunction(() => document.querySelectorAll(".cthread .cmsg").length >= 2, null, { timeout: 10000 });
+    await page.click(".approvebar [data-act=signoff]");
+    await page.waitForFunction(() => !document.querySelector(".sincebox"), null, { timeout: 10000 });
+    await page.evaluate(() => { document.querySelector("#content").scrollTop = 0; });
+    await shot(page, "approved", "Approving the change", "Replied to the comment, then clicked Approve v3 at the bottom of the Words tab.");
 
     await page.click("[data-act=back]");
     await page.click(".card[data-slug=cedar-hollow-supervisors]");
     await page.waitForSelector(".phead h1");
     await page.click(".tabs button[data-v=words]");
     await page.waitForSelector(".doc .flag");
-    await page.evaluate(() => { const m = document.querySelector(".doc mark.flagged"); m.scrollIntoView({ block: "center" }); });
-    await shot(page, "proof", "Proofing the words", "Opened a piece that is waiting for approval and went to its Words tab.");
+    await page.click("[data-act=check-next]");
+    await page.waitForTimeout(500);
+    await shot(page, "proof", "Proofing the words", "Opened a piece that is waiting for approval, went to its Words tab and clicked the down arrow beside “1 of 3 checks”.");
 
     await page.click("[data-act=back]");
     await page.click(".card[data-slug=cedar-hollow]");
@@ -185,13 +219,22 @@ async function launch(env) {
     await saved();
     await page.waitForSelector(".lays .lay", { timeout: 20000 });
     const board = page.frameLocator(".stage iframe");
+    await page.waitForTimeout(1500);
     await shot(page, "design", "Design mode", "Clicked Open design mode on the piece.");
     await board.locator('[data-block="b14"]').click({ position: { x: 30, y: 20 } });
     await page.waitForSelector("#d-vars .seg", { timeout: 20000 });
+    await page.evaluate(() => { const c = document.querySelector("#d-com"); if (c) c.scrollIntoView({ block: "nearest" }); });
     await shot(page, "design-select", "Selecting a block", "Clicked the closing card at the bottom of the page.");
     await page.click('#d-vars [data-k="style"][data-v="centered"]');
     await saved();
     await page.waitForSelector('#d-vars [data-k="style"][data-v="centered"].on', { timeout: 30000 });
+    const img = board.locator("[data-image]").first();
+    if (await img.count()) {
+      await img.click();
+      await page.waitForSelector(".imgprev", { timeout: 15000 });
+      await page.waitForTimeout(800);
+      await shot(page, "design-picture", "A picture", "Clicked the photo at the top of the sheet.");
+    }
     await board.locator('[data-block="b03"]').click({ position: { x: 20, y: 10 } });
     await page.click(".insp [data-d=down]");
     await saved();
@@ -203,8 +246,11 @@ async function launch(env) {
     await shot(page, "design-edited", "Changing the layout", "Set the closing card to Centered, moved 'The problem' heading down, then double-clicked a paragraph and added a sentence.");
     await page.click('#d-mode [data-v="split"]');
     await page.waitForSelector(".pdfpage canvas", { timeout: 90000 });
+    await page.waitForFunction(() => !document.querySelector(".pvbody.stale"), null, { timeout: 90000 }).catch(() => {});
     await page.waitForTimeout(2500);
-    await shot(page, "design-split", "Seeing the real file", "Clicked Split in the toolbar.");
+    await board.locator('[data-block="b02"]').click({ position: { x: 20, y: 10 } });
+    await page.waitForTimeout(1200);
+    await shot(page, "design-split", "Seeing the real file", "Clicked Split in the toolbar, then clicked a paragraph on the left.");
     await page.click('#d-tabs button[data-v="carousel"]');
     await saved();
     await page.click('#d-mode [data-v="preview"]');
@@ -212,19 +258,26 @@ async function launch(env) {
     await page.waitForTimeout(800);
     await shot(page, "design-carousel", "A multi-panel format", "Switched to the Carousel tab and clicked Preview.");
     await page.click('#d-mode [data-v="edit"]');
+    await page.waitForTimeout(800);
     await shot(page, "design-carousel-edit", "Its layout", "Clicked Edit on the carousel.");
     await page.click("[data-d=export]");
     await page.waitForSelector(".xrow");
-    await shot(page, "export", "Exporting", "Clicked Export… in design mode.");
-    await page.keyboard.press("Escape");
+    await page.click('#x-preset [data-v="press"]');
+    await page.waitForTimeout(400);
+    await shot(page, "export", "Exporting", "Clicked Export… in design mode, then the Commercial print preset.");
+    await page.click('#x-preset [data-v="handoff"]');
+    await page.click("#x-go");
+    await page.waitForSelector(".task.ok, .task.bad", { timeout: 300000 });
+    await page.waitForTimeout(600);
+    await shot(page, "export-done", "After exporting", "Chose the Hand-off preset and clicked Export anyway.");
     await page.click("[data-d=back]");
     await page.waitForSelector(".phead h1");
+    await page.click(".tabs button[data-v=files]");
+    await page.waitForSelector(".files");
+    await shot(page, "files", "The piece's files", "Opened the Files tab.");
     await page.click(".tabs button[data-v=history]");
     await page.waitForSelector(".ver");
-    await shot(page, "history", "History", "Went back to the piece and opened its History tab.");
-    await page.click(".tabs button[data-v=words]");
-    await page.waitForSelector(".sincebox", { timeout: 15000 });
-    await shot(page, "words-changed", "Approved words, changed later", "Opened the Words tab of the same piece after the design-mode edit above.");
+    await shot(page, "history", "History", "Opened the History tab.");
 
     await page.click("[data-act=settings]");
     await page.waitForSelector(".stabs");
@@ -234,6 +287,7 @@ async function launch(env) {
     await page.emulateMedia({ colorScheme: "dark" });
     await page.click("[data-act=back]");
     await page.waitForSelector(".card");
+    await page.waitForTimeout(800);
     await shot(page, "dark-library", "Dark mode", "The library with the computer set to dark mode.");
     await page.click(".card[data-slug=cedar-hollow]");
     await page.waitForSelector(".pacts .btn");

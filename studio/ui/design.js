@@ -26,9 +26,12 @@ const EDIT_CSS = `
 [data-studio-break]{position:relative}
 [data-studio-break]::before{content:"Page " attr(data-studio-break) " starts here";position:absolute;left:-36px;right:-36px;top:-15px;border-top:2px dashed #d08a1e;padding-top:3px;font:600 9.5px/1 system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#a0610a;text-align:right;pointer-events:none;z-index:4}
 [data-studio-split]{box-shadow:inset 0 -3px 0 rgba(208,138,30,.55)}
+html,body{overflow:hidden}
+[data-studio-pin]{position:relative}
+[data-studio-pin]::after{content:attr(data-studio-pin);position:absolute;top:-8px;right:-34px;min-width:22px;height:22px;padding:0 6px;box-sizing:border-box;border-radius:11px 11px 11px 3px;background:#3b6fd8;color:#fff;font:600 11px/22px system-ui,sans-serif;text-align:center;box-shadow:0 2px 6px rgba(20,30,60,.3);z-index:6;pointer-events:none}
 `;
 const TEXT_SEL = "p,li,td,th,.wh,.wx,.wmeta-t,.wmeta-e,.wmeta-s,[data-url],.wbtn,figcaption,blockquote";
-const STUDIO_ATTRS = ["data-studio-break", "data-studio-split", "data-studio-kind", "data-studio-sel", "data-studio-sec", "data-studio-drop", "data-studio-dragging", "data-studio-has-photo", "data-studio-imgsel", "data-studio-chart", "data-studio-qr", "data-studio-flag", "contenteditable", "draggable", "spellcheck"];
+const STUDIO_ATTRS = ["data-studio-pin", "data-studio-ground", "data-studio-hero", "data-studio-sheet", "data-studio-break", "data-studio-split", "data-studio-kind", "data-studio-sel", "data-studio-sec", "data-studio-drop", "data-studio-dragging", "data-studio-has-photo", "data-studio-imgsel", "data-studio-chart", "data-studio-qr", "data-studio-flag", "contenteditable", "draggable", "spellcheck"];
 const PAGE = { sheet: "Letter · 8.5 × 11 in", brochure: "Letter trifold · 11 × 8.5 in, two sides", "5x7": "Card · 5 × 7 in", deck: "Slides · 16:9", carousel: "Carousel panels", social: "Social posts", stories: "Stories · 9:16", story: "Stories · 9:16", email: "Email header images", "html-email": "Email · 600 px wide", blog: "Blog post", web: "Website page", illustration: "Website illustration" };
 const LAYOUT_ART = {
   standard: '<rect x="4" y="4" width="40" height="9" rx="1.5"/><rect x="4" y="17" width="40" height="3" rx="1"/><rect x="4" y="23" width="34" height="3" rx="1"/><rect x="4" y="29" width="38" height="3" rx="1"/><rect x="4" y="35" width="28" height="3" rx="1"/>',
@@ -74,7 +77,7 @@ function kindOf(el) {
   return { name: "Text", icon: "text-align-left" };
 }
 
-export async function openDesign(ctx, slug, wanted) {
+export async function openDesign(ctx, slug, wanted, opts = {}) {
   const { call, toast, icon, esc } = ctx;
   let piece = await call("piece:get", slug);
   const fmts = piece.formats.filter(f => f.kind && f.kind !== "motion");
@@ -83,7 +86,8 @@ export async function openDesign(ctx, slug, wanted) {
     name: fmts.some(f => f.name === wanted) ? wanted : (fmts.find(f => f.kind === "sheet") || fmts[0]).name,
     doc: null, root: null, original: "", undo: [], snaps: [], sel: null, imgSel: null, zoom: null, w: 816, h: 1056,
     busy: false, again: false, timer: null, label: "", dragEl: null, mode: "edit", preview: null, layouts: [], page: null,
-    pending: piece.pending || [], collapsed: new Set(), qr: {}, version: piece.version,
+    pending: piece.pending || [], collapsed: new Set(), qr: {}, version: piece.version, grounds: {}, focus: {}, images: null,
+    comments: piece.comments || [], showResolved: false,
   };
   const mod = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
   const fmtOf = n => fmts.find(f => f.name === n);
@@ -96,6 +100,7 @@ export async function openDesign(ctx, slug, wanted) {
       <div class="spacer"></div>
       <div class="seg" id="d-mode" title="Edit the layout, see the real file beside it, or only the real file"><button data-d="mode" data-v="edit">${icon("layout", "sm")}Edit</button><button data-d="mode" data-v="split">${icon("columns", "sm")}Split</button><button data-d="mode" data-v="preview">${icon("eye", "sm")}Preview</button></div>
       <button class="btn sm" data-d="zoommenu" id="d-zoom" title="Zoom (Shift+1 fits)">100%${icon("caret-down", "sm")}</button>
+      <button class="btn sm" data-d="comments" id="d-comments" title="Comments on this layout">${icon("chat-circle-text", "sm")}Comments<span class="n"></span></button>
       <button class="btn sm" data-d="undo" title="Undo the last change (${mod}Z)">${icon("arrow-counter-clockwise", "sm")}Undo</button>
       <button class="btn sm primary" data-d="export" title="Export the finished files">${icon("export", "sm")}Export…</button>
     </div>
@@ -133,7 +138,8 @@ export async function openDesign(ctx, slug, wanted) {
       try { await call("board:build", slug, [name]); } catch (e) { stage.innerHTML = `<div class="loading"><div class="banner">${icon("warning")}${esc(e.message)}</div></div>`; return; }
       board = await call("board:load", slug, name);
     }
-    D.w = board.width; D.h = board.height; D.qr = board.qr || {};
+    D.w = board.width; D.h = board.height; D.qr = board.qr || {}; D.grounds = board.grounds || {}; D.focus = board.focus || {};
+    D.page = await call("board:page", slug, name).catch(() => null);
     const frame = document.createElement("iframe");
     // Scripts are allowed only so drag-and-drop events reach Studio's own listeners: the frame inherits the window's
     // Content Security Policy (script-src 'self'), so nothing inline in a board can run, and the board is cleaned first.
@@ -155,11 +161,10 @@ export async function openDesign(ctx, slug, wanted) {
     D.original = serialize();
     wireUp();
     fit();
-    if (D.doc.fonts) D.doc.fonts.ready.then(() => fit(D.zoom));
+    if (D.doc.fonts) D.doc.fonts.ready.then(() => fit(D.autoFit ? "fit" : D.zoom));
     if (scroll) { stage.scrollLeft = scroll[0]; stage.scrollTop = scroll[1]; }
     if (keepSel) { const el = D.root.querySelector(`[data-block="${CSS.escape(keepSel)}"]`) || D.root.querySelector(`[data-item="${CSS.escape(keepSel)}"]`); if (el) select(el); }
     if (!D.busy) status("saved", "All changes saved");
-    D.page = await call("board:page", slug, name).catch(() => null);
     D.layouts = D.page && D.page.kind === "sheet" ? await call("kit:layouts", slug, name).catch(() => []) : [];
     panels();
     refreshPreview(false);
@@ -175,6 +180,7 @@ export async function openDesign(ctx, slug, wanted) {
       img.alt = "";
       img.onerror = () => { img.remove(); box.removeAttribute("data-studio-has-photo"); };
       img.src = pfile(slug, `formats/${src}`);
+      if (D.focus[src]) img.style.objectPosition = D.focus[src];
       box.setAttribute("data-studio-has-photo", "");
       box.prepend(img);
     });
@@ -187,6 +193,24 @@ export async function openDesign(ctx, slug, wanted) {
         box.lastElementChild.setAttribute("data-studio-photo", "");
       } else if (/^Chart/i.test(t)) box.setAttribute("data-studio-chart", "");
     });
+    // Each panel or slide on its real ground (light, dark or vivid), as the kit decides it from the format file.
+    for (const [id, g] of Object.entries(D.grounds || {})) {
+      const fi = D.root.querySelector(`[data-block="${CSS.escape(id)}"] > .wfi`);
+      if (fi && g !== "light") fi.setAttribute("data-studio-ground", g);
+      else if (fi) fi.setAttribute("data-studio-ground", "light");
+    }
+    // A sheet's masthead: the logo and the document type over the brand's wash, and the title at the title band's size.
+    const pg = D.page || {};
+    if (pg.kind === "sheet" && !/^(brochure|5x7)/.test(D.name) && !D.root.querySelector(":scope > .shead")) {
+      D.root.setAttribute("data-studio-sheet", "");
+      D.root.setAttribute("data-studio-hero", pg.hero || "regular");
+      const h = D.doc.createElement("div");
+      h.setAttribute("data-studio-photo", "");
+      h.className = "shead";
+      h.innerHTML = `<i class="sts-logo"></i>${pg.doctype ? `<span>${esc(pg.doctype)}</span>` : ""}`;
+      D.root.prepend(h);
+    }
+    pins();
     // A deck's title slide is drawn from the piece's title, eyebrow and subtitle, the way the deck builds it.
     D.root.querySelectorAll(".wfi").forEach(fi => {
       const ph = fi.querySelector(":scope > .wfz > .wfl");
@@ -222,13 +246,15 @@ export async function openDesign(ctx, slug, wanted) {
     const stage = $("#d-stage");
     if (!D.frame) return;
     const avail = stage.clientWidth - 80;
-    if (z === "fit" || (D.zoom == null && z === undefined)) D.zoom = Math.max(0.2, Math.min(1, avail / D.w));
-    else if (typeof z === "number") D.zoom = Math.max(0.2, Math.min(3, z));
+    if (z === "fit" || (D.zoom == null && z === undefined)) { D.zoom = Math.max(0.2, Math.min(1, avail / D.w)); D.autoFit = true; }
+    else if (typeof z === "number") { D.zoom = Math.max(0.2, Math.min(3, z)); D.autoFit = false; }
     const h = Math.max(D.h, D.doc ? D.doc.documentElement.scrollHeight : D.h);
-    D.frame.style.height = h + "px";
+    const w = Math.max(D.w, D.root ? D.root.scrollWidth : D.w);
+    if (w > D.w && (z === "fit" || z === undefined)) D.zoom = Math.max(0.2, Math.min(D.zoom, avail / w));
+    D.frame.style.height = h + "px"; D.frame.style.width = w + "px";
     D.wrap.style.transform = `scale(${D.zoom})`;
-    D.wrap.style.width = D.w + "px";
-    D.holder.style.width = D.w * D.zoom + "px"; D.holder.style.height = h * D.zoom + "px";
+    D.wrap.style.width = w + "px";
+    D.holder.style.width = w * D.zoom + "px"; D.holder.style.height = h * D.zoom + "px";
     $("#d-zoom").innerHTML = `${Math.round(D.zoom * 100)}%${icon("caret-down", "sm")}`;
   }
 
@@ -386,6 +412,8 @@ export async function openDesign(ctx, slug, wanted) {
     else if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowRight")) { e.preventDefault(); move(D.sel, 1); }
     else if ((e.key === "Delete" || e.key === "Backspace") && D.sel) { e.preventDefault(); remove(D.sel); }
     else if (e.key === "Enter" && D.sel) { e.preventDefault(); edit(D.sel.querySelector(TEXT_SEL) || D.sel); }
+    else if (k === "c" && !m && D.sel) { e.preventDefault(); const n = view.querySelector("#d-com [data-cm=new]"); if (n) { n.scrollIntoView({ block: "nearest" }); n.click(); } }
+    else if (e.key === "?") { const d = view.querySelector(".kdet"); if (d) d.open = !d.open; }
     else if (e.key === "Escape") select(null);
   }
   // Space and drag pans the canvas, as in Figma.
@@ -576,6 +604,54 @@ export async function openDesign(ctx, slug, wanted) {
     return out;
   }
 
+  // ---- comments on the layout ------------------------------------------------------------------------------------------------
+  const anchorText = el => nameOf(el).replace(/\s+/g, " ").trim().slice(0, 120);
+  const sameText = (a, b) => { const x = String(a || "").slice(0, 60), y = String(b || "").slice(0, 60); return !!x && !!y && (x === y || x.startsWith(y) || y.startsWith(x)); };
+  const mine = () => (D.comments || []).filter(c => c.target.kind === "layout" && c.target.format === D.name);
+  // The block a comment was left on: found again by its words, else by where it was.
+  function blockFor(c) {
+    if (!c || !D.root) return null;
+    const blocks = blocksOf();
+    return blocks.find(b => sameText(anchorText(b), c.target.anchor)) || blocks.find(b => b.getAttribute("data-block") === c.target.block) || null;
+  }
+  const openFor = b => mine().filter(c => !c.resolved && blockFor(c) === b);
+  function pins() {
+    if (!D.root) return;
+    D.root.querySelectorAll("[data-studio-pin]").forEach(e => e.removeAttribute("data-studio-pin"));
+    const open = mine().filter(c => !c.resolved);
+    open.forEach(c => { const b = blockFor(c); if (b) b.setAttribute("data-studio-pin", String((+b.getAttribute("data-studio-pin") || 0) + 1)); });
+    const btn = $("#d-comments");
+    if (btn) { btn.querySelector(".n").textContent = open.length ? String(open.length) : ""; btn.classList.toggle("on", open.length > 0); }
+  }
+  D.onComments = list => { D.comments = list; pins(); layers(); design(); };
+  function commentBox(b) {
+    const list = mine().filter(c => blockFor(c) === b && (!c.resolved || D.showResolved));
+    const target = JSON.stringify({ kind: "layout", format: D.name, block: b.getAttribute("data-block"), anchor: anchorText(b), label: kindOf(b).name });
+    return `<section id="d-com"><div class="ph2"><b>${icon("chat-circle", "sm")}Comments</b><span>${list.filter(c => !c.resolved).length || ""}</span></div>
+      <div class="cslot dcom" data-ctarget="${esc(target)}">${ctx.threadsHtml(list)}<button class="btn sm" data-cm="new">${icon("plus", "sm")}Add a comment <kbd>C</kbd></button></div></section>`;
+  }
+  function pageComments() {
+    const all = mine(), open = all.filter(c => !c.resolved), done = all.length - open.length;
+    return `<section id="d-com-list"><div class="ph2"><b>${icon("chat-circle", "sm")}Comments</b><span>${open.length ? `${open.length} open` : "None open"}</span></div>
+      ${open.length ? `<div class="ocom">${open.map(c => `<button data-d="goto-comment" data-v="${esc(c.id)}"><span class="av">${esc((c.author || "You").split(/\s+/).map(w => w[0]).join("").slice(0, 2).toUpperCase())}</span><span><b>${esc(c.author || "You")}</b> <em>· ${esc(c.target.label || "a block")}</em><span class="t">${esc(c.text)}</span></span></button>`).join("")}</div>` : `<p class="small muted">Select a block and press C to leave a comment for the team. Comments stay with the piece's folder.</p>`}
+      ${done ? `<button class="btn sm ghost" data-d="show-resolved">${D.showResolved ? "Hide" : "Show"} ${done} resolved</button>` : ""}</section>`;
+  }
+  // The picture: one of the piece's own, or a new one; and where it stays in view when the brand crops it.
+  function pictureBox(img, b) {
+    const tag = b ? ((b.querySelector(":scope > [data-wire-tag]") || {}).textContent || "").toLowerCase() : "";
+    const meta = Object.keys(D.focus || {}).includes(img) || (D.page && (D.page.image === img || D.page.mastImage === img));
+    const cropped = /hero|gallery|cover|media/.test(tag) || meta || !b;
+    const f = (D.focus && D.focus[img]) || "50% 50%";
+    const [fx, fy] = f.split(" ");
+    const others = (D.images || []).filter(x => `images/${x.name}` !== img);
+    return `<section><div class="ph2"><b>${icon("image", "sm")}Picture</b><span>${esc(img.split("/").pop())}</span></div>
+      ${cropped ? `<button class="imgprev focal" data-d="focus" data-v="${esc(img)}" title="Click where the picture should stay in view when it's cropped"><img src="${pfile(slug, `formats/${img}`)}" alt="" data-fallback-icon="image"><i class="fpt" style="left:${fx};top:${fy}"></i></button>
+        <div class="row"><span class="small muted" style="flex:1">Focal point ${esc(f)}. Click the picture to move it.</span>${D.focus && D.focus[img] ? `<button class="btn sm ghost" data-d="focus-reset" data-v="${esc(img)}">Reset</button>` : ""}</div>`
+      : `<div class="imgprev"><img src="${pfile(slug, `formats/${img}`)}" alt="" data-fallback-icon="image"></div>`}
+      ${others.length ? `<div class="field"><span class="lb">Swap for one of this piece's pictures</span><div class="imgpick">${others.slice(0, 9).map(x => `<button data-d="pick-image" data-v="${esc(x.name)}" data-old="${esc(img)}" title="${esc(x.name)}"><img src="${pfile(slug, x.rel)}" alt=""></button>`).join("")}</div></div>` : ""}
+      <button class="btn sm" data-d="replace-image" data-v="${esc(img)}">${icon("upload-simple", "sm")}Choose another file…</button></section>`;
+  }
+
   // ---- layers (left) and design (right) -------------------------------------------------------------------------------
   function panels() { layers(); design(); }
   function layers() {
@@ -591,8 +667,12 @@ export async function openDesign(ctx, slug, wanted) {
       else if (locked(b) || !parentOk(b)) inSection = null;
       const child = !k.heading && inSection && parentOk(b);
       if (child && D.collapsed.has(inSection)) continue;
-      const label = k.frame ? b.querySelector(".wfl").textContent : clip(nameOf(b), 60);
-      rows.push(`<div class="ol${child ? " child" : ""}${k.heading ? " sec" : ""}${b === D.sel ? " on" : ""}${k.locked ? " locked" : ""}" data-ol="${esc(id)}" data-kind="block" draggable="${k.locked ? "false" : "true"}" title="${esc(nameOf(b))}">${k.heading ? `<button class="tw" data-tw="${esc(id)}" title="${D.collapsed.has(id) ? "Show" : "Hide"} the section's blocks">${icon(D.collapsed.has(id) ? "caret-right" : "caret-down", "sm")}</button>` : `<span class="gr">${icon("dots-six-vertical", "sm")}</span>`}${icon(k.icon, "sm")}<span class="lb">${esc(label)}</span>${k.locked ? `<span class="lk" title="Locked: retype it instead">${icon("lock-simple", "sm")}</span>` : ""}</div>`);
+      const fl = k.frame ? b.querySelector(".wfl") : null;
+      const frameName = fl ? fl.textContent.split("·")[0].trim() : "";
+      const inner = k.frame ? clip(nameOf(b).replace(fl.textContent, "").trim(), 44) : "";
+      const nc = openFor(b).length;
+      const label = k.frame ? `<b>${esc(frameName)}</b>${inner ? `<i>${esc(inner)}</i>` : ""}` : k.heading ? `<b>${esc(clip(nameOf(b), 44))}</b>` : `<b>${esc(k.name)}</b><i>${esc(clip(nameOf(b), 44))}</i>`;
+      rows.push(`<div class="ol${child ? " child" : ""}${k.heading ? " sec" : ""}${b === D.sel ? " on" : ""}${k.locked ? " locked" : ""}" data-ol="${esc(id)}" data-kind="block" draggable="${k.locked ? "false" : "true"}" title="${esc(nameOf(b))}">${k.heading ? `<button class="tw" data-tw="${esc(id)}" title="${D.collapsed.has(id) ? "Show" : "Hide"} the section's blocks">${icon(D.collapsed.has(id) ? "caret-right" : "caret-down", "sm")}</button>` : `<span class="gr">${icon("dots-six-vertical", "sm")}</span>`}${icon(k.icon, "sm")}<span class="lb">${label}</span>${nc ? `<span class="lc" title="${nc} open comment${nc === 1 ? "" : "s"}">${icon("chat-circle", "sm")}${nc}</span>` : ""}${k.locked ? `<span class="lk" title="Locked: retype it instead">${icon("lock-simple", "sm")}</span>` : ""}</div>`);
       if (b === selBlock) [...b.querySelectorAll("[data-item]")].filter(x => x.closest("[data-block]") === b).forEach(it => rows.push(`<div class="ol item${it === D.sel ? " on" : ""}" data-ol="${esc(it.getAttribute("data-item"))}" data-kind="item" draggable="true" title="${esc(nameOf(it))}"><span class="gr">${icon("dots-six-vertical", "sm")}</span>${icon("rows", "sm")}<span class="lb">${esc(clip(nameOf(it), 50))}</span></div>`));
     }
     el.innerHTML = `<div class="ph2"><b>Layers</b><span>${blocks.length}</span></div><div class="outline">${rows.join("")}</div><p class="small muted lhint">Drag to reorder. A section heading brings its blocks with it.</p>`;
@@ -646,7 +726,8 @@ export async function openDesign(ctx, slug, wanted) {
         ${f.kind === "sheet" && !/^(brochure|5x7)/.test(D.name) ? `<div class="field"><span class="lb">Title band</span><div class="seg wide">${[["", "Regular"], ["small", "Small"], ["x-small", "Slim"]].map(([v, l]) => `<button data-d="hero" data-v="${v}" class="${(pg.hero || "") === v ? "on" : ""}">${l}</button>`).join("")}</div></div>` : ""}
         <p class="small muted">Select a block on the page or in Layers to change it. Double-click words to retype them.</p></section>
         ${checkBox}
-        <section><div class="ph2"><b>Shortcuts</b></div><div class="keys small"><span>Select</span><kbd>Click</kbd><span>Retype</span><kbd>Double-click</kbd><span>Reorder</span><kbd>Drag</kbd><span>Move</span><kbd>Alt+↑ Alt+↓</kbd><span>Delete</span><kbd>Delete</kbd><span>Undo</span><kbd>${mod}Z</kbd><span>Zoom to fit</span><kbd>Shift+1</kbd><span>Zoom</span><kbd>${mod}+ ${mod}−</kbd><span>Pan</span><kbd>Space+drag</kbd></div></section>`;
+        ${pageComments()}
+        <section><details class="kdet"><summary><b>${icon("keyboard", "sm")}Keyboard shortcuts</b><span>?</span></summary><div class="keys small"><span>Select</span><kbd>Click</kbd><span>Retype</span><kbd>Double-click</kbd><span>Reorder</span><kbd>Drag</kbd><span>Move</span><kbd>Alt+↑ Alt+↓</kbd><span>Delete</span><kbd>Delete</kbd><span>Undo</span><kbd>${mod}Z</kbd><span>Zoom to fit</span><kbd>Shift+1</kbd><span>Zoom</span><kbd>${mod}+ ${mod}−</kbd><span>Pan</span><kbd>Space+drag</kbd><span>Comment</span><kbd>C</kbd></div></details></section>`;
       return;
     }
     const b = D.sel ? (D.sel.closest("[data-block]") || D.sel) : null;
@@ -657,15 +738,17 @@ export async function openDesign(ctx, slug, wanted) {
     const sec = D.sel && isHeading(D.sel) ? sectionOf(D.sel).length - 1 : 0;
     el.innerHTML = stopBox + pend + `<section><div class="ph2"><b>${icon(k.icon, "sm")}${esc(k.name)}</b>${k.locked ? `<span>${icon("lock-simple", "sm")}Locked</span>` : sec ? `<span>${sec} block${sec === 1 ? "" : "s"} in this section</span>` : ""}</div>${D.sel ? `<p class="small sel-text">${esc(clip(nameOf(D.sel), 160))}</p>` : ""}</section>
       <section id="d-vars"></section>
-      ${imgPath ? `<section><div class="ph2"><b>Picture</b></div><div class="imgprev"><img src="${pfile(slug, `formats/${imgPath}`)}" alt="" data-fallback-icon="image"></div><button class="btn sm" data-d="replace-image" data-v="${esc(imgPath)}">${icon("swap", "sm")}Replace image…</button></section>` : ""}
+      ${imgPath ? pictureBox(imgPath, b) : ""}
       ${links.length ? `<section><div class="ph2"><b>Links</b></div>${links.map(l => `<div class="linkrow"><span>${esc(l.text)}</span><code>${esc(l.url)}</code></div>`).join("")}<p class="small muted">To change an address, double-click its link on the page and retype it.</p></section>` : ""}
       ${D.sel ? `<section><div class="ph2"><b>Arrange</b></div><div class="row"><button class="btn sm" data-d="up" ${k.locked ? "disabled" : ""}>${icon("arrow-up", "sm")}Up</button><button class="btn sm" data-d="down" ${k.locked ? "disabled" : ""}>${icon("arrow-down", "sm")}Down</button><button class="btn sm" data-d="edit">${icon("pencil-simple", "sm")}Edit words</button>${k.locked ? "" : `<button class="btn sm danger" data-d="delete">${icon("trash", "sm")}Delete</button>`}</div>${sec ? `<p class="small muted">Moving this heading moves its whole section.</p>` : ""}</section>
       <section><div class="ph2"><b>Ask Prism</b></div><div class="asks">${["Make this shorter", "Turn this into a quote", "Split into a list"].map(a => `<button data-d="ask" data-v="${esc(a)}">${icon("sparkle", "sm")}${esc(a)}</button>`).join("")}</div></section>` : ""}
+      ${b ? commentBox(b) : ""}
       ${checkBox}`;
+    if (imgPath && !D.images) call("board:images", slug).then(list => { D.images = list || []; if (D.sel === b || D.imgSel) design(); }).catch(() => {});
     if (blockId && !locked(b)) {
       const v = await call("board:variants", slug, D.name, blockId).catch(() => null);
       const box = el.querySelector("#d-vars");
-      if (box && v) box.innerHTML = `<div class="ph2"><b>Style</b><span>from the brand</span></div>${v.groups.map(g => `<div class="field"><span class="lb">${esc(g.label)}</span><div class="seg wide">${g.options.map(([val, l]) => `<button data-d="variant" data-k="${esc(g.key)}" data-v="${esc(val)}" class="${g.value === val ? "on" : ""}">${esc(l)}</button>`).join("")}</div></div>`).join("")}`;
+      if (box && v) box.innerHTML = `<div class="ph2"><b>${icon("palette", "sm")}Brand options</b><span>what this brand allows</span></div>${v.groups.map(g => `<div class="field"><span class="lb">${esc(g.label)}</span><div class="seg wide">${g.options.map(([val, l]) => `<button data-d="variant" data-k="${esc(g.key)}" data-v="${esc(val)}" class="${g.value === val ? "on" : ""}">${esc(l)}</button>`).join("")}</div></div>`).join("")}`;
       else if (box) box.remove();
     } else { const box = el.querySelector("#d-vars"); if (box) box.remove(); }
   }
@@ -684,7 +767,7 @@ export async function openDesign(ctx, slug, wanted) {
   }
 
   // ---- toolbar and panel actions ------------------------------------------------------------------------------------------
-  const onResize = () => { if (D.frame) fit(D.zoom); };
+  const onResize = () => { if (D.frame) fit(D.autoFit ? "fit" : D.zoom); };
   const cleanup = () => { document.removeEventListener("keydown", keys); document.removeEventListener("keyup", keyup); window.removeEventListener("resize", onResize); };
   view.addEventListener("click", async e => {
     const b = e.target.closest("[data-d]");
@@ -704,7 +787,16 @@ export async function openDesign(ctx, slug, wanted) {
       else if (a === "delete") remove(D.sel);
       else if (a === "edit") edit(D.sel.querySelector(TEXT_SEL) || D.sel);
       else if (a === "goto") { const el = findEl("block", b.dataset.v); if (el) { select(el); el.scrollIntoView({ block: "center", behavior: "smooth" }); el.setAttribute("data-studio-flag", ""); setTimeout(() => el.removeAttribute("data-studio-flag"), 1600); } }
-      else if (a === "variant") { const id = (D.sel.closest("[data-block]") || D.sel).getAttribute("data-block"); await formatChange(call("board:variant", slug, D.name, id, b.dataset.k, b.dataset.v), "Style changed"); }
+      else if (a === "variant") { const id = (D.sel.closest("[data-block]") || D.sel).getAttribute("data-block"); await formatChange(b.dataset.k === "heading" ? call("board:heading", slug, D.name, id, b.dataset.v) : call("board:variant", slug, D.name, id, b.dataset.k, b.dataset.v), "Style changed"); }
+      else if (a === "pick-image") { const r = await formatChange(call("board:image", slug, D.name, b.dataset.old, b.dataset.v), "Picture changed"); if (r) D.images = null; }
+      else if (a === "focus") {
+        const r = b.getBoundingClientRect(), x = Math.round(Math.max(0, Math.min(100, (e.clientX - r.left) / r.width * 100))), y = Math.round(Math.max(0, Math.min(100, (e.clientY - r.top) / r.height * 100)));
+        await formatChange(call("board:focus", slug, D.name, b.dataset.v, `${x}% ${y}%`), "Focal point set");
+      }
+      else if (a === "focus-reset") await formatChange(call("board:focus", slug, D.name, b.dataset.v, ""), "Focal point cleared");
+      else if (a === "comments") { select(null); setTimeout(() => { const c = $("#d-com-list"); if (c) c.scrollIntoView({ block: "start", behavior: "smooth" }); }, 30); }
+      else if (a === "goto-comment") { const el = blockFor((D.comments || []).find(c => c.id === b.dataset.v)); if (el) { select(el); el.scrollIntoView({ block: "center", behavior: "smooth" }); } }
+      else if (a === "show-resolved") { D.showResolved = !D.showResolved; design(); }
       else if (a === "hero") await formatChange(call("board:front", slug, D.name, "hero", b.dataset.v), "Title band changed");
       else if (a === "layout") {
         const r = await formatChange(call("board:layout", slug, D.name, b.dataset.v), "Layout changed");
@@ -739,5 +831,6 @@ export async function openDesign(ctx, slug, wanted) {
   window.addEventListener("resize", onResize);
   view.querySelector(`#d-mode [data-v="edit"]`).classList.add("on");
   await load(D.name);
+  if (opts.comment) { const el = blockFor((D.comments || []).find(c => c.id === opts.comment)); if (el) { select(el); el.scrollIntoView({ block: "center" }); } }
   return D;
 }

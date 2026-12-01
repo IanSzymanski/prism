@@ -53,7 +53,7 @@ export function locate(pdf, text, from = { page: 0, at: 0 }) {
 // The rectangle (in the page's own units, top-left origin) covering the text found at a place.
 export function rectOf(pdf, hit, length = 60) {
   const pg = pdf.pages[hit.page];
-  const first = pg.owner[hit.at], last = pg.owner[Math.min(pg.owner.length - 1, hit.at + length)];
+  const first = pg.owner[hit.at], last = pg.owner[Math.min(pg.owner.length - 1, hit.at + Math.max(1, length) - 1)];
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (let i = first; i <= last; i++) {
     const it = pg.items[i];

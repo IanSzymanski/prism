@@ -64,7 +64,8 @@ execFileSync("pandoc", [md, "-s", "--template", path.join(here, "prism-social.ht
 
 (async () => {
   const browser = await chromium.launch({ ...(process.env.PRISM_CHROMIUM ? { executablePath: process.env.PRISM_CHROMIUM } : {}) });
-  const page = await browser.newPage({ viewport: { width: 8000, height: 1500 }, deviceScaleFactor: 1 });
+  // --2x captures every post at twice its pixel size (a 1080 square comes out 2160), for print or high-density screens.
+  const page = await browser.newPage({ viewport: { width: 8000, height: 1500 }, deviceScaleFactor: process.argv.includes("--2x") ? 2 : 1 });
   await page.goto("file://" + html, { waitUntil: "networkidle" });
   await page.evaluate(() => document.fonts.ready);
   // options.social: the checks (words, layout, color, photo, stats) read the posts before anything else changes them;

@@ -90,10 +90,11 @@ test("pieces are listed with their stage, checks, formats and title", () => {
   assert.equal(by(s.fresh).title, "Open house invite");
   assert.equal(by(s.draft).stage, "draft");
   assert.equal(by(s.draft).checks, 3);
-  assert.equal(by(s.draft).title, "How Cedar Hollow got its afternoons back");
+  assert.equal(by(s.draft).title, "Cedar Hollow draft", "a piece keeps its working title");
+  assert.equal(by(s.draft).headline, "How Cedar Hollow got its afternoons back", "and shows its headline beside it");
   assert.equal(by(s.approved).stage, "approved");
   assert.equal(by(s.design).stage, "design");
-  assert.deepEqual(by(s.design).formats.map(f => [f.name, f.kind, f.board]), [["carousel", "social", "none"], ["deck", "deck", "none"], ["sheet", "sheet", "none"]]);
+  assert.deepEqual(by(s.design).formats.map(f => [f.name, f.kind, f.board]), [["sheet", "sheet", "none"], ["deck", "deck", "none"], ["carousel", "social", "none"]], "the page format comes first, then the deck, then the rest");
   assert.equal(by(s.design).thumb, "images/cedar-hollow-hero.jpg");
   assert.equal(by(s.quick).stage, "design");
   assert.equal(by(s.quick).quick, true);
@@ -130,7 +131,7 @@ test("a piece is duplicated with its files but its own conversation and no canva
   const copy = W.duplicatePiece(s.ws, s.design);
   assert.equal(copy, `${s.design}-copy`);
   const p = W.listPieces(s.ws).pieces.find(x => x.slug === copy);
-  assert.equal(p.title, "How Cedar Hollow got its afternoons back (copy)");
+  assert.equal(p.title, "Cedar Hollow (copy)");
   assert.equal(p.canvas, null);
   assert.ok(!fs.existsSync(path.join(s.ws, copy, ".prism", "studio-chat.jsonl")));
   assert.equal(p.formats.length, 3);

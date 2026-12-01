@@ -211,6 +211,16 @@ async function drag(target, fromSel, toSel, where = "before") {
     await page.waitForSelector(".fcard .out", { timeout: 20000 });
     await shot("09-exported");
 
+    step("export for a printer, with a hand-off package");
+    const press = path.join(tmp(), "Press");
+    await page.evaluate(([d]) => window.studio.call("export:run", "cedar-hollow", ["sheet"], d, { marks: true, handoff: true }), [press]);
+    await page.waitForFunction(() => document.querySelectorAll(".task.ok, .task.bad").length >= 2, null, { timeout: 300000 });
+    assert.equal(await page.locator(".task.bad").count(), 0, "the press export finishes: " + (await page.locator(".task").last().textContent()));
+    const got = fs.readdirSync(press);
+    assert.ok(got.some(f => /^cedar-hollow-sheet-v3-press\.pdf$/.test(f)), "a press PDF with crop marks: " + got.join(", "));
+    assert.ok(fs.existsSync(path.join(press, "Hand-off package", "Spec sheet.pdf")), "the hand-off package has a spec sheet");
+    assert.ok(fs.readdirSync(path.join(press, "Hand-off package")).some(f => /^Words v3\.txt$/.test(f)), "and the words as text");
+
     step("history");
     await page.click(".tabs button[data-v=history]");
     await page.waitForSelector(".ver");

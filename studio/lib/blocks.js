@@ -118,4 +118,38 @@ function recordChange(text, note, how = "design") {
   return { text: t, version: v };
 }
 
-module.exports = { VARIANTS, fence, variantsFor, applyVariant, frontSet, replaceBlock, setLayout, recordChange };
+// A picture's focal point: where it stays in view when the brand crops it (hero bands, galleries, cover and title-area
+// photos). Written the way the kit reads it: {focus="x% y%"} on the image, or image-focus / mast-focus in front matter.
+function setFocus(text, img, focus) {
+  const v = String(focus || "").trim();
+  if (v && !/^\d{1,3}% \d{1,3}%$/.test(v)) throw new Error("A focal point is two percentages, like 30% 40%.");
+  const { data } = W.frontMatter(text);
+  if (data.image === img || data["mast-image"] === img) return frontSet(text, data.image === img ? "image-focus" : "mast-focus", v || null);
+  const at = text.indexOf(`](${img})`);
+  if (at < 0) throw new Error("That picture isn't in this format file any more. Refresh the board.");
+  const end = at + img.length + 3;
+  const attrs = /^\{([^}]*)\}/.exec(text.slice(end));
+  if (attrs) {
+    let a = attrs[1].replace(/\s*focus="[^"]*"/, "").trim();
+    if (v) a = `${a} focus="${v}"`.trim();
+    return text.slice(0, end) + (a ? `{${a}}` : "") + text.slice(end + attrs[0].length);
+  }
+  return v ? text.slice(0, end) + `{focus="${v}"}` + text.slice(end) : text;
+}
+// The focal points a format file sets, by picture.
+function focusOf(text) {
+  const out = {}, { data } = W.frontMatter(text);
+  for (const m of String(text).matchAll(/\]\((images\/[^)\s]+)\)\{[^}]*focus="([^"]+)"/g)) out[m[1]] = m[2];
+  if (data.image && data["image-focus"]) out[data.image] = data["image-focus"];
+  if (data["mast-image"] && data["mast-focus"]) out[data["mast-image"]] = data["mast-focus"];
+  return out;
+}
+// A heading's level on the brand's type scale: a section (##) or a subsection (###).
+function setHeading(md, level) {
+  const m = /^(#{2,4})(\s+)/.exec(md);
+  if (!m) throw new Error("Only headings take a level.");
+  if (![2, 3].includes(+level)) throw new Error("Pick a section or a subsection.");
+  return "#".repeat(+level) + md.slice(m[1].length);
+}
+
+module.exports = { setFocus, focusOf, setHeading, VARIANTS, fence, variantsFor, applyVariant, frontSet, replaceBlock, setLayout, recordChange };

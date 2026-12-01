@@ -106,10 +106,10 @@ function readState(dir) { try { return JSON.parse(read(path.join(dir, ".prism", 
 function formatsOf(dir) {
   const fdir = path.join(dir, "formats");
   if (!isDir(fdir)) return [];
-  return fs.readdirSync(fdir).filter(f => f.endsWith(".md") && !f.startsWith(".")).sort().map(f => {
+  return fs.readdirSync(fdir).filter(f => f.endsWith(".md") && !f.startsWith(".")).sort((a, b) => PRIMARY(a) - PRIMARY(b) || a.localeCompare(b)).map(f => {
     const name = f.slice(0, -3), text = read(path.join(fdir, f), "");
     const fm = frontMatter(text).data;
-    const thumb = path.join(dir, ".prism", "studio", "thumbs", `${name}.png`);
+    const thumb = path.join(dir, ".prism", "studio", "thumbs", `${name}-board.png`);
     return { name, file: `formats/${f}`, kind: formatKind(name, fm), label: formatLabel(name), describe: formatDescribe(name), layout: fm.layout || null, hash: sha(text), mtime: mtime(path.join(fdir, f)), thumbAt: exists(thumb) ? mtime(thumb) : 0 };
   });
 }
@@ -138,21 +138,40 @@ function outputsFor(dir, slug, f, state, version) {
 }
 
 // The first picture worth showing on a card: a preview sheet, else the first PNG in out/, else the piece's first photo.
-function thumbOf(dir) {
+// A format's picture: the newest real rendering (a preview build Studio made, or the exported file's preview), or the
+// design board's picture when it is newer than both (the layout changed and the real file is still rebuilding).
+function formatThumb(dir, f) {
+  const thumbs = path.join(dir, ".prism", "studio", "thumbs");
+  const real = path.join(thumbs, `${f.name}.png`), board = path.join(thumbs, `${f.name}-board.png`);
+  const out = path.join(dir, "out");
+  let exp = null;
+  if (isDir(out)) {
+    const files = fs.readdirSync(out);
+    const sheet = files.filter(x => x.endsWith("-preview.png") && x.includes(`-${f.name}`)).sort().pop();
+    if (sheet) exp = path.join(out, sheet);
+    else if (isDir(path.join(out, f.name))) { const d = path.join(out, f.name), fs_ = fs.readdirSync(d).sort(); const pv = fs_.find(x => /-preview\.png$/i.test(x) && !/dark/i.test(x)) || fs_.find(x => /\.png$/i.test(x) && !/dark|preview/i.test(x)); if (pv) exp = path.join(d, pv); }
+  }
+  const reals = [real, exp].filter(p => p && fs.existsSync(p)).sort((a, b) => mtime(b) - mtime(a));
+  const best = reals[0] || null;
+  if (fs.existsSync(board) && (!best || mtime(board) > mtime(best) + 1000)) return { file: board, kind: "board" };
+  return best ? { file: best, kind: "real" } : null;
+}
+// The format a piece is known by: its page format first, then a deck, then the rest.
+const PRIMARY = n => /^(sheet|one-?pager|case-study)/.test(n) ? 0 : /^brochure/.test(n) ? 1 : /^5x7/.test(n) ? 2 : /^deck/.test(n) ? 3 : /^(social|carousel|story)/.test(n) ? 4 : /email/.test(n) ? 5 : 6;
+function thumbOf(dir, formats) {
   const pick = (d, test) => { if (!isDir(d)) return null; const f = fs.readdirSync(d).filter(test).sort()[0]; return f ? path.join(d, f) : null; };
   const out = path.join(dir, "out");
-  // A board picture newer than the last built preview shows the layout as it is now.
-  const board = pick(path.join(dir, ".prism", "studio", "thumbs"), f => /\.png$/i.test(f) && f !== "_board.png");
-  const built = pick(out, f => f.endsWith("-preview.png"));
-  if (board && built && mtime(board) > mtime(built) + 1000) return path.relative(dir, board).split(path.sep).join("/");
-  let t = built;
+  for (const f of [...(formats || formatsOf(dir))].filter(x => x.kind !== "motion").sort((a, b) => PRIMARY(a.name) - PRIMARY(b.name))) {
+    const t = formatThumb(dir, f);
+    if (t) return path.relative(dir, t.file).split(path.sep).join("/");
+  }
+  let t = pick(out, f => f.endsWith("-preview.png"));
   if (!t && isDir(out)) for (const sub of fs.readdirSync(out).sort()) {
     const d = path.join(out, sub);
     t = pick(d, f => /-preview\.png$/i.test(f) && !/dark/i.test(f)) || pick(d, f => /\.png$/i.test(f) && !/dark|preview/i.test(f));
     if (t) break;
   }
   if (!t) t = pick(out, f => /\.png$/i.test(f));
-  if (!t) t = board;
   if (!t) t = pick(path.join(dir, "images"), f => /\.(jpe?g|png|webp)$/i.test(f));
   return t ? path.relative(dir, t).split(path.sep).join("/") : null;
 }
@@ -218,6 +237,7 @@ function summary(ws, slug, org) {
   for (const f of formats) {
     const rec = exports[f.name];
     f.board = boardStatus(dir, f);
+    { const t = formatThumb(dir, f); f.thumb = t ? { rel: path.relative(dir, t.file).split(path.sep).join("/"), kind: t.kind, at: Math.round(mtime(t.file)) } : null; }
     f.exported = rec ? { version: rec.content_version, at: rec.at, current: rec.content_version === version && rec.format_sha === f.hash.slice(0, 16) } : null;
   }
   // One status for every piece. A quick piece (formats and no proofed words) is in design until its files are built.
@@ -243,7 +263,7 @@ function summary(ws, slug, org) {
     formats: formats.map(({ hash, ...f }) => f),
     canvas: state && state.canvas && state.canvas.url ? state.canvas.url : null,
     session: state ? state.session : "none",
-    thumb: thumbOf(dir), updated,
+    thumb: thumbOf(dir, formats), updated,
     pinned: org.pinned.includes(slug), archived: org.archived.includes(slug),
     collections: org.collections.filter(c => c.pieces.includes(slug)).map(c => c.id),
   };

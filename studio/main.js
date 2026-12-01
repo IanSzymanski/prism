@@ -82,6 +82,10 @@ async function boardThumb(slug, name) {
   { const m = k => (new RegExp(`<p class="wmeta-${k}">([\\s\\S]*?)</p>`).exec(root) || [])[1] || "";
     const sts = `<div data-studio-photo="" class="sts"><i class="sts-logo"></i>${m("e") ? `<span class="sts-e">${m("e")}</span>` : ""}<div class="sts-t">${m("t")}</div>${m("s") ? `<p class="sts-s">${m("s")}</p>` : ""}</div>`;
     root = root.replace(/<div class="wfi"([^>]*)>(<span data-wire-tag="" class="wfl">[^<]*<\/span><div class="wfz"><span data-wire-tag="" class="wfl"[^>]*>Title slide)/g, (x, a, rest) => `<div class="wfi" data-studio-kind="title-slide"${a}>${sts}${rest}`); }
+  const grounds = groundsOf(slug, name);
+  root = root.replace(/<div data-block="([^"]+)" class="wf"([^>]*)><div class="wfi/g, (m, id, rest) => grounds[id] ? m.replace('<div class="wfi', `<div data-studio-ground="${grounds[id]}" class="wfi`) : m);
+  const page = W.frontMatter(readF(path.join(dir, "formats", `${name}.md`)) || "").data;
+  if (W.formatKind(name, page) === "sheet" && !/^(brochure|5x7)/.test(name)) root = root.replace(/^<div data-wire-root=""/, `<div data-wire-root="" data-studio-sheet="" data-studio-hero="${page.hero || "regular"}"`).replace(/^(<div data-wire-root[^>]*>)/, `$1<div class="shead"><i class="sts-logo"></i>${page.doctype ? `<span>${String(page.doctype).replace(/[<&]/g, "")}</span>` : ""}</div>`);
   const skin = await skinFor(slug).catch(() => "");
   const h = Math.min(b.height, Math.round(b.width * 1.3));
   const tmp = path.join(dir, ".prism", "studio", "thumbs", "_board.html");
@@ -92,7 +96,7 @@ async function boardThumb(slug, name) {
     await w.loadURL(`pfile://ws/${encodeURIComponent(slug)}/.prism/studio/thumbs/_board.html`);
     await new Promise(r => setTimeout(r, 250));
     const img = (await w.webContents.capturePage()).resize({ width: 520 });
-    const out = path.join(dir, ".prism", "studio", "thumbs", `${name}.png`);
+    const out = path.join(dir, ".prism", "studio", "thumbs", `${name}-board.png`);
     fs.writeFileSync(out, img.toPNG());
     return out;
   } finally { w.destroy(); fs.rmSync(tmp, { force: true }); }
@@ -121,9 +125,24 @@ function previewSoon(slug, name) {
   if (previewing.get(key)) { previewing.set(key, "again"); return; }
   previewing.set(key, "running");
   send("preview", { slug, name, state: "building" });
-  kit.preview(ws, slug, name).then(r => send("preview", { slug, name, state: "done", ...r }), e => send("preview", { slug, name, state: "done", ok: false, error: e.message }))
+  kit.preview(ws, slug, name).then(async r => { send("preview", { slug, name, state: "done", ...r }); if (r.ok) { await realThumb(slug, name, r).catch(() => {}); send("thumbs", { slug, name }); } }, e => send("preview", { slug, name, state: "done", ok: false, error: e.message }))
     .finally(() => { const again = previewing.get(key) === "again"; previewing.delete(key); if (again) previewSoon(slug, name); });
 }
+// A picture of the real file, from its latest preview build: the sheet's first page, the first panel or post, the email
+// header. It is what the library, Overview and Formats show, so every card is the real output, refreshed after each change.
+async function realThumb(slug, name, r) {
+  const dir = pieceDir(slug), out = path.join(dir, ".prism", "studio", "thumbs", `${name}.png`);
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  const files = (r.files || []).map(f => path.join(dir, f));
+  const pdf = files.find(f => /\.pdf$/i.test(f)), png = files.find(f => /\.png$/i.test(f));
+  if (pdf) {
+    const tmp = out.replace(/\.png$/, ".tmp.png");
+    const k = await kit.runKit(ws, ["preview", tmp, pdf], { cwd: dir });
+    if (k.code === 0 && fs.existsSync(tmp)) fs.renameSync(tmp, out);
+  } else if (png) fs.copyFileSync(png, out);
+}
+// After the assistant or a restore changes formats, their previews (and so their pictures) rebuild one after another.
+function rethumb(slug, names) { for (const n of names) previewSoon(slug, n); }
 function previewInfo(slug, name) {
   const dir = pieceDir(slug);
   const fmt = path.join(dir, "formats", `${name}.md`);
@@ -154,6 +173,78 @@ function reviseApproved(dir, note, how) {
   const r = Bk.recordChange(t, note, how);
   fs.writeFileSync(f, r.text);
   return r.version;
+}
+
+// A folder as a person reads it: inside the workspace from its name, else from Documents or the home folder.
+function friendlyPath(p) {
+  if (!p) return "";
+  const parts = [];
+  const rel = (base, label) => { const r = path.relative(base, p); return !r.startsWith("..") && !path.isAbsolute(r) ? [label, ...r.split(path.sep).filter(Boolean)] : null; };
+  const named = (ws && rel(ws, path.basename(ws))) || rel(app.getPath("documents"), "Documents") || rel(app.getPath("home"), "Home") || p.split(path.sep).filter(Boolean);
+  parts.push(...named.map(s => { try { const d = W.pieceDetail(ws, s); return d && d.title ? d.title : s; } catch { return s; } }));
+  return parts.join(" › ");
+}
+
+// Press copies: each page format's PDF set on a larger sheet with crop marks, a TrimBox and a BleedBox, for a printer.
+async function pressCopies(slug, r, dest, onLine) {
+  const py = E.which(process.platform === "win32" ? "python" : "python3") || E.which("python");
+  for (const x of r.results) {
+    if (!x.ok || !x.copied) continue;
+    const fmt = W.pieceDetail(ws, slug).formats.find(f => f.name === x.name);
+    if (!fmt || fmt.kind !== "sheet") continue;
+    const pdf = x.copied.find(c => /\.pdf$/.test(c) && !/-print\.pdf$/.test(c));
+    if (!pdf || !py) { x.notes = [...(x.notes || []), "Crop marks need Python with pikepdf, which Prism's setup installs."]; continue; }
+    const out = pdf.replace(/\.pdf$/, "-press.pdf");
+    const bleed = /^5x7/.test(x.name) && /^bleed:\s*(true|yes)\s*$/m.test(readF(path.join(pieceDir(slug), "formats", `${x.name}.md`)) || "") ? "0.125" : "0";
+    const res = await new Promise(resolve => {
+      const c = require("child_process").spawn(py, [path.join(__dirname, "lib", "printmarks.py"), path.join(dest, pdf), path.join(dest, out), "--bleed", bleed], { windowsHide: true });
+      let text = ""; c.stdout.on("data", d => text += d); c.stderr.on("data", d => text += d);
+      c.on("close", code => resolve({ code, text })); c.on("error", e => resolve({ code: 1, text: e.message }));
+    });
+    onLine({ stream: "info", text: res.text.trim() });
+    if (res.code === 0) x.copied.push(out); else x.notes = [...(x.notes || []), res.text.trim().split("\n").pop()];
+  }
+}
+
+// A hand-off package: a spec sheet (formats, trim, bleed, colours, type), the words as plain text, the full-size images
+// and the brand fonts, in one folder beside the finished files.
+async function handoffPackage(slug, r, dest, onLine) {
+  const dir = pieceDir(slug), d = W.pieceDetail(ws, slug), pkg = path.join(dest, "Hand-off package");
+  fs.mkdirSync(pkg, { recursive: true });
+  const brand = await brandOf(slug).catch(() => null), bdir = brand ? path.join(ws, ".prism", "brand", brand) : null;
+  if (brand) await skinFor(slug).catch(() => "");
+  let resolved = {}, css = "";
+  try { resolved = JSON.parse(readF(path.join(bdir, "resolved.json")) || "{}"); css = readF(path.join(bdir, "prism.css")) || ""; } catch { /* no brand */ }
+  const formats = r.results.filter(x => x.ok && x.name !== "fonts").map(x => {
+    const f = d.formats.find(y => y.name === x.name) || { label: x.name, kind: "" };
+    const card = /^5x7/.test(x.name), sheet = f.kind === "sheet";
+    return { label: f.label, files: x.copied, trim: card ? "5 × 7 in" : /^brochure/.test(x.name) ? "11 × 8.5 in, trifold" : sheet ? "8.5 × 11 in (Letter)" : f.kind === "social" ? "1080 px wide" : f.kind === "deck" ? "13.33 × 7.5 in (16:9)" : "",
+      bleed: card && /^bleed:\s*(true|yes)/m.test(readF(path.join(dir, "formats", `${x.name}.md`)) || "") ? "0.125 in" : sheet ? "None" : "—",
+      pages: sheet ? (previewInfo(slug, x.name).pages || "") : "", colour: f.kind === "deck" ? "RGB, editable" : "RGB (sRGB)" };
+  });
+  const A = W.approvals(dir), last = A[A.length - 1];
+  const approval = d.needsSignoff ? `v${d.version} not approved yet (v${d.approvedVersion} was)` : last ? `approved v${last.version}` : "";
+  const html = require("./lib/spec").specHtml({ piece: d, brandName: resolved.name, roles: resolved.roles || {}, typeCss: css, formats, approval });
+  const tmpHtml = path.join(dir, ".prism", "studio", "spec.html");
+  fs.mkdirSync(path.dirname(tmpHtml), { recursive: true });
+  fs.writeFileSync(tmpHtml, html);
+  const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
+  try {
+    await w.loadFile(tmpHtml);
+    fs.writeFileSync(path.join(pkg, "Spec sheet.pdf"), await w.webContents.printToPDF({ pageSize: "Letter", printBackground: true, margins: { marginType: "none" } }));
+  } finally { w.destroy(); fs.rmSync(tmpHtml, { force: true }); }
+  const words = readF(path.join(dir, "content.md"));
+  if (words) fs.writeFileSync(path.join(pkg, `Words v${d.version}.txt`), plainWords(words));
+  const imgs = [path.join(dir, "images"), path.join(dir, "formats", "images")].filter(p => fs.existsSync(p));
+  for (const p of imgs) for (const f of fs.readdirSync(p)) if (/\.(jpe?g|png|tiff?|webp|svg|psd)$/i.test(f)) { fs.mkdirSync(path.join(pkg, "Images"), { recursive: true }); fs.copyFileSync(path.join(p, f), path.join(pkg, "Images", f)); }
+  if (brand) { const z = await kit.runKit(ws, ["fonts", path.join(pkg, "Brand fonts.zip"), brand], { cwd: dir, onLine }); if (z.code !== 0) onLine({ stream: "info", text: "The brand fonts couldn't be packed." }); }
+  r.results.push({ name: "handoff", ok: true, copied: ["Hand-off package"] });
+}
+// The words as plain text for a layout tool: headline, subtitle, then each paragraph, without Markdown or comments.
+function plainWords(md) {
+  const { data, body } = W.frontMatter(md);
+  const clean = t => String(t || "").replace(/<!--[\s\S]*?-->/g, "").replace(/^:::.*$/gm, "").replace(/\{[^}]*\}/g, "").replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "").replace(/^#{1,6}\s+/gm, "").replace(/^>\s?/gm, "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  return [clean(data.title), clean(data.subtitle), clean(body)].filter(Boolean).join("\n\n") + "\n";
 }
 
 // Wording typed on a board, written into the format file, content.md and every format carrying it, then vetted.
@@ -191,6 +282,19 @@ async function applyWording(slug, name, items, snapId) {
 function summarize(report, wording) {
   const n = t => report.filter(r => r.type === t).length;
   return { moved: n("MOVED") + n("REORDER"), removed: n("REMOVED"), edited: wording.applied.length, pending: wording.pending.length, added: n("ADDED"), links: n("LINK"), styling: n("NOT CARRIED") };
+}
+// Each panel's or slide's ground, the way the kit decides it: vivid, dark (dark, a full-bleed photo, a closing slide) or light.
+function groundsOf(slug, name) {
+  const out = {};
+  try {
+    const j = JSON.parse(readF(path.join(pieceDir(slug), "wire", name, "wire.json")) || "{}");
+    for (const b of j.blocks || []) {
+      const first = String(b.md || "").split("\n")[0];
+      if (!/^:{3,}/.test(first) || !/\.(post|panel|slide|side|story)\b|\b(slide|panel)\b/.test(first)) continue;
+      out[b.id] = /\.(vivid|purple)\b/.test(first) ? "vivid" : /\.(dark|photo-full|closing)\b|\bclosing\b/.test(first) ? "dark" : "light";
+    }
+  } catch { /* no board yet */ }
+  return out;
 }
 const blockMd = (slug, name, id) => {
   const j = JSON.parse(readF(path.join(pieceDir(slug), "wire", name, "wire.json")) || "{}");
@@ -299,7 +403,7 @@ const handlers = {
     d.pending = readPending(slug);
     d.history = H.list(d.dir).slice(0, 30);
     d.comments = Cm.list(d.dir);
-    const missing = d.formats.filter(f => f.board === "fresh" && !fs.existsSync(path.join(d.dir, ".prism", "studio", "thumbs", `${f.name}.png`)));
+    const missing = d.formats.filter(f => f.board === "fresh" && !f.thumb);
     if (missing.length) Promise.all(missing.map(f => boardThumb(slug, f.name).catch(() => {}))).then(() => send("ws:changed", { slugs: [slug] }));
     return d;
   },
@@ -363,7 +467,7 @@ const handlers = {
   "board:build": (_e, slug, names) => refreshBoards(slug, names),
   "board:load": async (_e, slug, name) => {
     const b = B.load(need(), slug, name);
-    if (b.exists) { b.skin = await skinFor(slug).catch(() => ""); b.qr = qrCodes(b.root); }
+    if (b.exists) { b.skin = await skinFor(slug).catch(() => ""); b.qr = qrCodes(b.root); b.focus = Bk.focusOf(readF(path.join(pieceDir(slug), "formats", `${name}.md`)) || ""); b.grounds = groundsOf(slug, name); }
     return b;
   },
   "board:save": async (_e, slug, name, root, opts = {}) => {
@@ -380,25 +484,52 @@ const handlers = {
     return { ...r, snapshot: snap, wording, summary: summarize(r.report, wording) };
   },
   "board:variant": (_e, slug, name, blockId, key, value) => changeFormat(slug, name, `Before changing the ${key} of a block`, text => Bk.replaceBlock(text, blockMd(slug, name, blockId), Bk.applyVariant(blockMd(slug, name, blockId), key, value))),
-  "board:variants": (_e, slug, name, blockId) => { try { return Bk.variantsFor(blockMd(slug, name, blockId)); } catch { return null; } },
+  "board:variants": (_e, slug, name, blockId) => {
+    try {
+      const md = blockMd(slug, name, blockId), v = Bk.variantsFor(md) || { groups: [] };
+      const h = /^(#{2,3})\s/.exec(md);
+      if (h) v.groups.unshift({ key: "heading", label: "Type style", options: [["2", "Section heading"], ["3", "Subheading"]], value: String(h[1].length) });
+      return v.groups.length ? v : null;
+    } catch { return null; }
+  },
+  "board:heading": (_e, slug, name, blockId, level) => changeFormat(slug, name, `Before changing a heading to ${+level === 3 ? "a subheading" : "a section heading"}`, text => Bk.replaceBlock(text, blockMd(slug, name, blockId), Bk.setHeading(blockMd(slug, name, blockId), level))),
+  "board:focus": (_e, slug, name, img, focus) => changeFormat(slug, name, "Before setting a picture's focal point", text => Bk.setFocus(text, img, focus)),
+  // The piece's own pictures, to swap one in without a file dialog.
+  "board:images": (_e, slug) => {
+    const dir = pieceDir(slug), seen = new Set(), out = [];
+    for (const sub of ["formats/images", "images"]) {
+      const d = path.join(dir, sub);
+      if (fs.existsSync(d)) for (const f of fs.readdirSync(d)) if (/\.(jpe?g|png|webp)$/i.test(f) && !/logo/i.test(f) && !seen.has(f)) { seen.add(f); out.push({ name: f, rel: `${sub}/${f}` }); }
+    }
+    return out;
+  },
   "board:front": (_e, slug, name, key, value) => {
     if (!["hero"].includes(key)) throw new Error("That page setting can't be changed here.");
     return changeFormat(slug, name, `Before changing the title band to ${value || "regular"}`, text => Bk.frontSet(text, key, value || null));
   },
   "board:page": (_e, slug, name) => {
     const dir = pieceDir(slug), fm = W.frontMatter(readF(path.join(dir, "formats", `${name}.md`)) || "").data;
-    return { layout: fm.layout || "standard", hero: fm.hero || "", kind: W.formatKind(name, fm) };
+    return { layout: fm.layout || "standard", hero: fm.hero || "", kind: W.formatKind(name, fm), doctype: fm.doctype || "", image: fm.image || "", mastImage: fm["mast-image"] || "" };
   },
   "board:layout": (_e, slug, name, layout) => {
     const dir = pieceDir(slug);
     const imgs = fs.existsSync(path.join(dir, "formats", "images")) ? fs.readdirSync(path.join(dir, "formats", "images")).filter(f => /\.(jpe?g|png|webp)$/i.test(f) && !/logo/i.test(f)).map(f => `images/${f}`) : [];
     return changeFormat(slug, name, `Before switching the page to the ${layout} layout`, text => Bk.setLayout(text, layout, { images: imgs }));
   },
-  "board:image": async (_e, slug, name, oldPath) => {
-    const r = await dialog.showOpenDialog(win, { title: "Replace image", properties: ["openFile"], filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "webp"] }] });
-    if (r.canceled) return { ok: false, canceled: true };
+  "board:image": async (_e, slug, name, oldPath, pick) => {
     const dir = pieceDir(slug);
-    const [base] = W.addFiles(ws, slug, [r.filePaths[0]], "images");
+    let base;
+    if (pick) {
+      // One of the piece's own pictures.
+      base = path.basename(String(pick));
+      const from = [path.join(dir, "formats", "images", base), path.join(dir, "images", base)].find(f => fs.existsSync(f));
+      if (!from) throw new Error("That picture isn't in the piece any more.");
+      if (!fs.existsSync(path.join(dir, "images", base))) { fs.mkdirSync(path.join(dir, "images"), { recursive: true }); fs.copyFileSync(from, path.join(dir, "images", base)); }
+    } else {
+      const r = await dialog.showOpenDialog(win, { title: "Replace image", properties: ["openFile"], filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "webp"] }] });
+      if (r.canceled) return { ok: false, canceled: true };
+      [base] = W.addFiles(ws, slug, [r.filePaths[0]], "images");
+    }
     fs.mkdirSync(path.join(dir, "formats", "images"), { recursive: true });
     fs.copyFileSync(path.join(dir, "images", base), path.join(dir, "formats", "images", base));
     const fresh = `images/${base}`;
@@ -437,12 +568,16 @@ const handlers = {
   "export:run": (_e, slug, names, dest, opts = {}) => task(`Export ${names.length === 1 ? names[0] : `${names.length} formats`}`, slug, async onLine => {
     exportDests.add(dest);
     const r = await kit.exportTo(need(), slug, names, dest, opts, onLine);
+    if (r.ok && opts.marks) await pressCopies(slug, r, dest, onLine);
+    if (r.ok && opts.handoff) await handoffPackage(slug, r, dest, onLine);
     if (r.ok) appendLog(slug, `Exported the ${names.join(", ")} to the folder "${path.basename(dest)}"`);
     return r;
   }),
   "piece:duplicate": (_e, slug) => W.duplicatePiece(need(), slug),
   "piece:rename": (_e, slug, name) => W.renamePiece(need(), slug, name),
-  "export:defaultDest": (_e, slug) => path.join(app.getPath("documents"), "Prism exports", W.pieceDetail(need(), slug).title.replace(/[\\/:*?"<>|]+/g, "").slice(0, 80)),
+  // Finished files go in the piece's own Exports folder, next to everything else that belongs to it.
+  "export:defaultDest": (_e, slug) => path.join(pieceDir(slug), "Exports"),
+  "path:friendly": (_e, p) => friendlyPath(p),
   "piece:trash": async (_e, slug) => { const dir = pieceDir(slug); await shell.trashItem(dir); W.updateOrg(ws, { type: "forget", slug }); return true; },
   "words:flag": (_e, slug, n, action) => {
     const dir = pieceDir(slug), f = path.join(dir, "content.md");
@@ -524,6 +659,8 @@ const handlers = {
           send("claude", { slug, kind: "changes", ...entry });
           const names = ch.changed.filter(c => c.kind === "format" && !c.removed).map(c => path.basename(c.file, ".md")).filter(n => fs.existsSync(path.join(dir, "wire", n)));
           if (names.length) refreshBoards(slug, names).then(() => send("ws:changed", { slugs: [slug] })).catch(() => {});
+          const built = ch.changed.filter(c => c.kind === "format" && !c.removed).map(c => path.basename(c.file, ".md"));
+          if (built.length) rethumb(slug, built);
         }
       }
       send("claude", { slug: slug || null, ...ev });

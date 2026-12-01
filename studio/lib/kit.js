@@ -49,6 +49,16 @@ const OUT = {
   web: f => `out/${f}`,
 };
 
+// Exported copies get tidy names: a word Prism repeats so two outputs never share a tag (maple-ridge-brochure +
+// brochure) is said once (maple-ridge-brochure.pdf). The files in out/ keep the kit's own names.
+const cleanName = n => String(n).replace(/(^|-)([a-z0-9]+)(?:-\2)+(?=-|\.|$)/gi, "$1$2");
+function copyClean(from, to) {
+  if (fs.statSync(from).isDirectory()) {
+    fs.mkdirSync(to, { recursive: true });
+    for (const e of fs.readdirSync(from)) if (!e.startsWith(".")) copyClean(path.join(from, e), path.join(to, cleanName(e)));
+  } else fs.copyFileSync(from, to);
+}
+
 class Kit {
   constructor({ settings = {}, resourcesPath } = {}) {
     this.settings = settings;
@@ -107,7 +117,7 @@ class Kit {
   build(ws, slug, name, onLine = () => {}) {
     return this.serial(W.resolvePiece(ws, slug), name, () => this.buildNow(ws, slug, name, onLine));
   }
-  async buildNow(ws, slug, name, onLine = () => {}) {
+  async buildNow(ws, slug, name, onLine = () => {}, extra = []) {
     const dir = W.resolvePiece(ws, slug);
     const file = path.join(dir, "formats", `${name}.md`);
     if (!fs.existsSync(file)) throw new Error(`formats/${name}.md doesn't exist`);
@@ -121,7 +131,7 @@ class Kit {
     const target = OUT[kind](name, tag);
     const cmd = kind === "email" ? "email" : kind;
     onLine({ stream: "info", text: `Building ${name} → ${target}` });
-    const b = await this.runKit(ws, [cmd, `formats/${name}.md`, target], { cwd: dir, onLine });
+    const b = await this.runKit(ws, [cmd, `formats/${name}.md`, target, ...(kind === "social" ? extra : [])], { cwd: dir, onLine });
     if (b.code !== 0) return { ok: false, step: "build", target, log: b.text };
     onLine({ stream: "info", text: "Verifying" });
     const v = await this.runKit(ws, ["verify", target], { cwd: dir, onLine });
@@ -158,7 +168,7 @@ class Kit {
 
   // Export: build and verify each chosen format (which records the export, as the produce skill does), add the white
   // print copy of page formats when asked, and copy the finished files into a folder the person chose.
-  async exportTo(ws, slug, names, dest, { print = false, bleed = false, fonts = false } = {}, onLine = () => {}) {
+  async exportTo(ws, slug, names, dest, { print = false, bleed = false, fonts = false, scale = 1 } = {}, onLine = () => {}) {
     const dir = W.resolvePiece(ws, slug);
     fs.mkdirSync(dest, { recursive: true });
     const results = [];
@@ -166,11 +176,11 @@ class Kit {
       // A card going to a commercial printer gets 1/8 in of bleed: a front matter setting of its own format file.
       if (/^5x7/.test(name)) {
         const f = path.join(dir, "formats", `${name}.md`), t = fs.readFileSync(f, "utf8");
-        const has = String(W.frontMatter(t).data.bleed) === "true";
+        const has = /^bleed:\s*(true|yes)\s*$/m.test(t);
         if (bleed !== has) fs.writeFileSync(f, require("./blocks").frontSet(t, "bleed", bleed ? "true" : null));
       }
       const { r, items } = await this.serial(dir, name, async () => {
-        const r = await this.buildNow(ws, slug, name, onLine);
+        const r = await this.buildNow(ws, slug, name, onLine, scale === 2 ? ["--2x"] : []);
         const items = r.ok ? [r.target] : [];
         if (r.ok && print && W.formatKind(name, W.frontMatter(fs.readFileSync(path.join(dir, "formats", `${name}.md`), "utf8")).data) === "sheet") {
           const p = await this.runKit(ws, ["sheet", `formats/${name}.md`, `out/${r.tag}-print.pdf`, "--print"], { cwd: dir, onLine });
@@ -181,9 +191,9 @@ class Kit {
       const copied = [];
       if (r.ok) {
         for (const it of items) {
-          const from = path.join(dir, it), to = path.join(dest, path.basename(it));
-          fs.cpSync(from, to, { recursive: true });
-          copied.push(path.basename(it));
+          const from = path.join(dir, it), to = path.join(dest, cleanName(path.basename(it)));
+          copyClean(from, to);
+          copied.push(path.basename(to));
         }
       }
       results.push({ name, ok: r.ok, step: r.step, copied, log: r.log });
@@ -236,4 +246,4 @@ function parseReport(text) {
   return items;
 }
 
-module.exports = { Kit, run, pluginDir, kitSource, pluginVersion, parseReport };
+module.exports = { cleanName, Kit, run, pluginDir, kitSource, pluginVersion, parseReport };

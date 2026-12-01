@@ -24,7 +24,7 @@ const defaultBrand = () => (S.brands.find(b => b.default) || {}).id || null;
 const brandName = id => (S.brands.find(b => b.id === id) || {}).name || id || "";
 const panelOpen = () => S.view === "piece" ? S.panel.piece : S.panel.library;
 const stagePill = p => `<span class="pill st-${esc(p.stage)}"><i></i>${esc(p.stageLabel)}</span>`;
-const tags = p => `${p.needsSignoff ? `<span class="tag warn" title="The words changed after v${p.approvedVersion} was approved">v${p.version} not approved</span>` : ""}${p.quick ? `<span class="tag quiet" title="Quick: made in one pass, with no proof step">Quick, no proof</span>` : ""}${p.checks && p.stage === "draft" ? `<span class="tag warn" title="Sentences the reviewer flagged for you to check">${plural(p.checks, "check")} open</span>` : ""}`;
+const tags = (p, page) => `${p.needsSignoff && !page ? `<span class="tag warn" title="The words changed after v${p.approvedVersion} was approved">v${p.version} not approved</span>` : ""}${p.quick ? `<span class="tag quiet" title="Quick: made in one pass, with no proof step">Quick, no proof</span>` : ""}${p.checks && p.stage === "draft" ? `<span class="tag warn" title="Sentences the reviewer flagged for you to check">${plural(p.checks, "check")} open</span>` : ""}`;
 const tech = s => S.technical ? s : "";
 const finder = () => S.init.platform === "darwin" ? "Finder" : "folder";
 
@@ -72,9 +72,9 @@ function shell() {
     <main class="main">
       <div class="top">
         <div class="search" id="search">${icon("magnifying-glass")}<input id="q" placeholder="Search pieces, files and words" autocomplete="off" spellcheck="false"><kbd>${mod}K</kbd><div class="results" id="results" hidden></div></div>
-        <button class="btn ghost" style="margin-left:auto" data-act="open-any" title="Open a Prism file or folder (${mod}O)">${icon("folder-open")}Open</button>
+        <button class="btn ghost" style="margin-left:auto" data-act="open-any" title="Open a Prism file or folder from anywhere on this computer (${mod}O)">${icon("folder-open")}Open…</button>
         <button class="btn primary" data-act="new-piece" title="New piece (${mod}N)">${icon("plus")}New piece</button>
-        <button class="btn ghost icon" data-act="toggle-claude" title="Assistant (${mod}J)" id="ctoggle">${icon("sparkle")}</button>
+        <button class="btn ghost" data-act="toggle-claude" title="Show or hide the assistant (${mod}J)" id="ctoggle">${icon("sparkle")}Assistant</button>
       </div>
       <div class="content dropzone" id="content"></div>
     </main>
@@ -155,7 +155,7 @@ function libraryTitle() {
   if (f.type === "brand") return brandName(f.value);
   return "All pieces";
 }
-const thumb = p => p.thumb ? `<img loading="lazy" src="${pfile(p.slug, p.thumb)}" alt=""${/-preview\.png$/.test(p.thumb) ? ' class="pv"' : /thumbs\//.test(p.thumb) ? ' class="bd"' : ""}>` : "";
+const thumb = p => p.thumb ? `<img loading="lazy" src="${pfile(p.slug, p.thumb)}" alt=""${/-board\.png$/.test(p.thumb) ? ' class="bd"' : /-preview\.png$|thumbs\/[^/]+\.png$/.test(p.thumb) ? ' class="pv"' : ""}>` : "";
 // A piece with no picture yet gets a cover: its title set in the display face on its status colour.
 const cover = p => `<div class="cover" style="--h:${STAGE[p.stage].hue}"><span>${esc(p.title)}</span><em>${p.stage === "new" ? "Material only, nothing drafted yet" : p.formats.length ? plural(p.formats.length, "format") : "Words only, no layouts yet"}</em></div>`;
 
@@ -262,8 +262,8 @@ function renderPiece() {
   ].join("");
   const tabs = [["overview", "Overview"], ["words", "Words"], ["claims", "Claims"], ["formats", "Formats", p.formats.length || ""], ["files", "Files"], ["history", "History"]];
   return `<div class="crumbs"><a data-act="back">${esc(libraryTitle())}</a>${icon("caret-right", "sm")}<span>${esc(p.title)}</span></div>
-  <div class="phead"><h1>${esc(p.title)}</h1>${p.subtitle ? `<p class="sub">${esc(p.subtitle)}</p>` : ""}
-    <div class="pmeta">${stagePill(p)}${tags(p)}${p.brand || defaultBrand() ? `<span class="chip">${icon("palette", "sm")}&nbsp;${esc(brandName(p.brand || defaultBrand()))}</span>` : ""}${p.version ? (p.needsSignoff ? `<button class="chip warn" data-act="tab" data-v="words" title="v${p.approvedVersion} was approved; the words changed since">Words v${p.version} · not approved yet</button>` : String(p.status).toLowerCase() === "approved" ? `<span class="chip ok" title="${esc(signedBy(p))}">${icon("seal-check", "sm")}&nbsp;Words v${p.version} approved</span>` : `<span class="chip" title="Version of the words">Words v${p.version}</span>`) : ""}${p.package ? `<span class="chip">${esc(p.package)} package</span>` : ""}${p.figures === "illustrative" ? `<span class="chip">Illustrative figures</span>` : ""}${p.canvas ? `<a class="chip" data-act="external" data-href="${esc(p.canvas)}">${icon("arrow-square-out", "sm")}&nbsp;Claude Design canvas</a>` : ""}</div></div>
+  <div class="phead"><h1>${esc(p.title)}</h1>${p.headline && p.headline !== p.title ? `<p class="hl"><span>Headline</span>${esc(p.headline)}</p>` : ""}${p.subtitle ? `<p class="sub">${esc(p.subtitle)}</p>` : ""}
+    <div class="pmeta">${stagePill(p)}${tags(p, true)}${p.brand || defaultBrand() ? `<span class="chip">${icon("palette", "sm")}&nbsp;${esc(brandName(p.brand || defaultBrand()))}</span>` : ""}${p.version ? (p.needsSignoff ? `<button class="chip warn" data-act="tab" data-v="words" title="v${p.approvedVersion} was approved; the words changed since">Words v${p.version} · not approved yet</button>` : String(p.status).toLowerCase() === "approved" ? `<span class="chip ok" title="${esc(signedBy(p))}">${icon("seal-check", "sm")}&nbsp;Words v${p.version} approved</span>` : `<span class="chip" title="Version of the words">Words v${p.version}</span>`) : ""}${p.package ? `<span class="chip">${esc(p.package)} package</span>` : ""}${p.figures === "illustrative" ? `<span class="chip">Illustrative figures</span>` : ""}${p.canvas ? `<a class="chip" data-act="external" data-href="${esc(p.canvas)}">${icon("arrow-square-out", "sm")}&nbsp;Claude Design canvas</a>` : ""}</div></div>
   <div class="pacts"><button class="btn primary" data-act="${pr.act}" ${pr.v ? `data-v="${esc(pr.v)}"` : ""}>${icon(pr.icon)}${esc(pr.label)}</button>${secondary}
     <div class="spacer"></div>
     <button class="btn icon" data-act="pin" title="${p.pinned ? "Unpin" : "Pin to the top of the library"}" style="${p.pinned ? "color:var(--accent)" : ""}">${icon("push-pin")}</button>
@@ -272,7 +272,7 @@ function renderPiece() {
   <div class="track">${STAGES.map((s, i) => p.needsSignoff && s.id === "approved" ? `<div class="redo" style="--h:var(--h2)" title="v${p.version} needs approval">Approve v${p.version}</div>` : `<div class="${i < at ? "done" : i === at ? "now" : ""}" style="--h:${s.hue}">${esc(s.label)}</div>`).join("")}</div>
   ${pr.note ? `<p class="nextline">${icon("info", "sm")}${esc(pr.note)}</p>` : ""}
   ${p.pending && p.pending.length ? `<div class="banner">${icon("warning-circle")}<span>${plural(p.pending.length, "design edit")} with a number ${p.pending.length === 1 ? "is" : "are"} waiting for Prism's number check.</span><div class="spacer"></div><button class="btn sm" data-act="pending-send">${icon("sparkle", "sm")}Send to Prism</button></div>` : ""}
-  <div class="tabs">${tabs.map(([id, l, n]) => `<button class="${S.tab === id ? "on" : ""}" data-act="tab" data-v="${id}">${l}${n ? `<span class="n">${n}</span>` : ""}</button>`).join("")}</div>
+  <div class="tabs"><span class="tabt">${esc(p.title)}</span>${tabs.map(([id, l, n]) => `<button class="${S.tab === id ? "on" : ""}" data-act="tab" data-v="${id}">${l}${n ? `<span class="n">${n}</span>` : ""}</button>`).join("")}</div>
   <div id="tab">${renderTab(p)}</div>`;
 }
 
@@ -311,7 +311,7 @@ function wordsTab(p) {
   for (const c of p.sinceApproval || []) { const q = /"([^"]{8,})"\s*(?:\(|$)/.exec(c.text); if (q) { const e = esc(q[1].trim()); if (html.includes(e)) html = html.replace(e, `<mark class="changed" title="Changed after v${p.approvedVersion} was approved">${e}</mark>`); } }
   const box = p.needsSignoff ? `<div class="sincebox">${icon("warning-circle")}<div><b>v${p.version} isn't approved yet</b><span class="small muted">${esc(signedBy(p))}. Since then:</span>
       <ul class="since">${since.slice(-6).map(c => `<li><em>v${c.v} · ${esc(c.where)}</em>${esc(c.text)}</li>`).join("")}</ul>
-      <div class="row"><button class="btn sm primary" data-act="signoff" ${checks ? "disabled title=\"Resolve the open checks first\"" : ""}>${icon("seal-check", "sm")}Approve v${p.version}</button><button class="btn sm" data-act="compare-approved">${icon("git-diff", "sm")}Compare with v${p.approvedVersion}</button><button class="btn sm" data-act="say" data-v="Proofread the changes made to the approved words since v${p.approvedVersion} was approved and flag anything that needs a check.">${icon("sparkle", "sm")}Ask Prism to proof the changes</button></div></div></div>` : "";
+      <div class="row"><button class="btn sm" data-act="compare-approved">${icon("git-diff", "sm")}Compare with v${p.approvedVersion}</button><button class="btn sm" data-act="say" data-v="Proofread the changes made to the approved words since v${p.approvedVersion} was approved and flag anything that needs a check.">${icon("sparkle", "sm")}Ask Prism to proof the changes</button></div></div></div>` : "";
   const bar = p.needsSignoff
     ? `${icon("warning-circle")}<span><b>v${p.version} needs approval.</b> ${esc(signedBy(p))}; exports carry v${p.version} until it's approved.</span><div class="spacer"></div><button class="btn primary" data-act="signoff" ${checks ? "disabled" : ""}>${icon("seal-check")}Approve v${p.version}</button>`
     : approved ? `${icon("seal-check")}<span><b>${esc(signedBy(p))}.</b> A later change makes a new version for you to approve.</span>`
@@ -322,11 +322,10 @@ function wordsTab(p) {
     <div class="approvebar${p.needsSignoff ? " warn" : ""}">${bar}</div>`;
 }
 
+// A format's picture: the real file as it was last built, or its layout while the real file rebuilds.
 function fmtThumb(p, f) {
-  const prev = f.outputs.find(o => o.preview) || f.outputs.find(o => isImage(o.rel)) || null;
-  const boardNewer = f.thumbAt && (!prev || f.thumbAt > prev.mtime + 1000);
-  if (prev && !boardNewer) return `<img src="${pfile(p.slug, prev.rel)}?v=${Math.round(prev.mtime)}" alt="" class="${prev.preview ? "pv" : ""}">`;
-  if (f.board !== "none") return `<img src="${pfile(p.slug, `.prism/studio/thumbs/${f.name}.png`)}?v=${Math.round(f.mtime)}" alt="" class="bd" data-fallback-icon="${KIND_ICON[f.kind] || "file"}">`;
+  const t = f.thumb;
+  if (t) return `<img src="${pfile(p.slug, t.rel)}?v=${t.at}" alt="" class="${t.kind === "board" ? "bd" : "pv"}" data-fallback-icon="${KIND_ICON[f.kind] || "file"}">${S.live[`${p.slug}/${f.name}`] === "building" ? `<span class="upd"><span class="spin sm"></span>Updating</span>` : ""}`;
   return `<span class="fph">${icon(KIND_ICON[f.kind] || "file")}</span>`;
 }
 function fmtStatus(f) {
@@ -337,7 +336,7 @@ function fmtStatus(f) {
 const outName = (f, o) => o.folder ? `${f.label} files` : (/-print\.pdf$/.test(o.name) ? `${f.label} (print copy).pdf` : `${f.label}${(/\.[a-z]+$/i.exec(o.name) || [""])[0]}`);
 function formatsTab(p, full) {
   if (!p.formats.length) return `<div class="empty">${icon("layout")}<h2>No formats yet</h2><p>${p.stage === "approved" ? "Ask Prism to produce the outputs; each one opens in design mode." : "Formats are laid out from the approved words."}</p></div>`;
-  return `<div class="fgrid2${full ? "" : " compact"}">${p.formats.map(f => `<div class="fcard${f.kind && f.kind !== "motion" ? "" : " static"}">
+  return `<div class="fgrid2${full ? "" : " compact"}"${full ? "" : ` style="grid-template-columns:repeat(${Math.min(3, p.formats.length)},minmax(0,1fr))"`}>${p.formats.map(f => `<div class="fcard${f.kind && f.kind !== "motion" ? "" : " static"}">
       <button class="fth" ${f.kind && f.kind !== "motion" ? `data-act="design" data-v="${esc(f.name)}" title="Open ${esc(f.label)} in design mode"` : "disabled"}>${fmtThumb(p, f)}</button>
       <div class="fbd"><div class="row" style="gap:6px"><b>${esc(f.label)}</b>${fmtStatus(f)}</div><span class="small muted">${esc(f.describe)}${tech(` · ${f.file}`)}</span>
       ${full ? `<div class="row" style="gap:6px;margin-top:8px">${f.kind && f.kind !== "motion" ? `<button class="btn sm" data-act="design" data-v="${esc(f.name)}">${icon("layout", "sm")}Design</button><button class="btn sm" data-act="export" data-v="${esc(f.name)}">${icon("export", "sm")}Export…</button>` : ""}</div>` : ""}
@@ -424,7 +423,18 @@ function lcs(a, b, eq = (x, y) => x === y) {
   return out;
 }
 function wordDiff(a, b) {
-  return lcs(tokens(a), tokens(b)).map(([k, x]) => k === "=" ? esc(x) : k === "-" ? `<del>${esc(x)}</del>` : `<ins>${esc(x)}</ins>`).join("").replace(/<\/del>(\s*)<del>/g, "$1").replace(/<\/ins>(\s*)<ins>/g, "$1");
+  const A = String(a).split(/\s+/).filter(Boolean), B = String(b).split(/\s+/).filter(Boolean);
+  const ops = lcs(A, B), same = ops.filter(o => o[0] === "=").length;
+  if (same < Math.max(A.length, B.length) * 0.4) return `<del>${esc(a)}</del> <ins>${esc(b)}</ins>`;
+  const out = [];
+  for (let i = 0; i < ops.length;) {
+    if (ops[i][0] === "=") { out.push(esc(ops[i][1])); i++; continue; }
+    const del = [], ins = [];
+    while (i < ops.length && ops[i][0] !== "=") { (ops[i][0] === "-" ? del : ins).push(ops[i][1]); i++; }
+    if (del.length) out.push(`<del>${esc(del.join(" "))}</del>`);
+    if (ins.length) out.push(`<ins>${esc(ins.join(" "))}</ins>`);
+  }
+  return out.join(" ");
 }
 // The words as paragraphs a person reads: the headline and subtitle, then each block, without Markdown or comments.
 function readable(md) {
@@ -552,7 +562,7 @@ function suggestions(p) {
   if (!p) return ["What's in this workspace?"];
   const have = new Set(p.formats.map(f => f.name));
   const more = ["deck", "carousel", "html-email"].filter(f => !have.has(f)).map(f => `Also make a ${f === "html-email" ? "newsletter email" : f}`);
-  return ({ new: ["Start drafting"], draft: ["Explain the checks", "Make it shorter", "Approve the draft"], approved: ["Produce a sheet and a deck", "Make it a case study package"], design: ["Done, build the files", ...more.slice(0, 1), "Lead with the photo"], exported: [...more.slice(0, 2), "Change the headline"] }[p.stage] || []);
+  return ({ new: ["Start drafting"], draft: countChecks(p.content) ? ["Explain the checks", "Fix the flagged sentences", "Make it shorter"] : ["Make it shorter", "Approve the draft"], approved: ["Produce a sheet and a deck", "Make it a case study package"], design: ["Done, build the files", ...more.slice(0, 1), "Lead with the photo"], exported: [...more.slice(0, 2), "Change the headline"] }[p.stage] || []);
 }
 function renderClaude() {
   const el = $("#claude");
@@ -633,7 +643,8 @@ function newPiece(prefill = {}) {
       <div class="npcol">
         <div class="field"><span class="lb">Material</span><div class="drop" id="np-drop">${icon("upload-simple")}<span>Drop notes, transcripts, documents or photos</span><button class="btn sm" id="np-add">Choose files</button></div><div class="flist" id="np-files"></div></div>
         <div class="field"><label for="np-notes">Or paste text</label><textarea id="np-notes" placeholder="Notes, a transcript, an email…"></textarea></div>
-        <div class="fgrid"><div class="field"><label for="np-aud">Audience</label><input id="np-aud" placeholder="Who reads it"></div>
+        <div class="field"><label for="np-aud">Audience</label><input id="np-aud" placeholder="Who reads it, like operations leads at county agencies"></div>
+        <div class="fgrid">
           <div class="field"><label for="np-brand">Brand</label><div class="select"><select id="np-brand">${brands.map(b => `<option value="${esc(b.id)}"${b.default ? " selected" : ""}>${esc(b.name)}</option>`).join("")}</select>${icon("caret-down", "sm")}</div></div></div>
         <div class="fgrid"><div class="field"><span class="lb">Process</span><div class="seg wide" id="np-mode"><button class="on" data-v="full" title="Prism drafts, you proof and approve, then every output is made">With proof</button><button data-v="quick" title="One file in one pass, with no questions or proof step">Quick</button></div><span class="hint" id="np-mode-hint">Draft, your proof and approval, then the files.</span></div>
           <div class="field"><span class="lb">Figures</span><div class="seg wide" id="np-fig"><button class="on" data-v="real">Real</button><button data-v="illustrative">Illustrative</button></div><span class="hint" id="np-fig-hint">Numbers come from your material.</span></div></div>
@@ -681,37 +692,71 @@ function newPiece(prefill = {}) {
 }
 
 async function exportDialog(slug, only) {
-  const p = slug === S.slug && S.piece ? S.piece : await call("piece:get", slug);
+  let p = await call("piece:get", slug);
+  if (S.slug === slug && S.piece) S.piece = { ...S.piece, ...p };
   const fmts = p.formats.filter(f => f.kind && f.kind !== "motion");
   if (!fmts.length) { toast("This piece has nothing to export yet."); return; }
   const stale = fmts.filter(f => !f.exported || !f.exported.current).map(f => f.name);
   const pick = new Set(only ? [only, ...stale] : (stale.length ? stale : fmts.map(f => f.name)));
   let dest = await call("export:defaultDest", slug).catch(() => null);
-  const what = f => f.kind === "sheet" ? (/^5x7/.test(f.name) ? "PDF for screen and print" : "PDF, Letter, for screen and print") : f.kind === "deck" ? "Editable PowerPoint with native charts" : f.kind === "social" ? "PNG images at full size (1080 px), and captions" : f.kind === "email" ? "HTML email, images and a plain-text version" : f.kind === "blog" ? "Header image, charts and the post for WordPress" : f.kind === "web" ? "Block markup and page settings for WordPress" : f.kind === "illustration" ? "HTML block, plus still images" : f.describe;
-  const has = re => fmts.some(f => pick.has(f.name) && re.test(f.name));
+  const friendly = async d => (await call("path:friendly", d).catch(() => d)) || d;
+  const what = f => f.kind === "sheet" ? (/^5x7/.test(f.name) ? "PDF, 5 × 7 in card" : /^brochure/.test(f.name) ? "PDF, Letter trifold, both sides" : "PDF, Letter") : f.kind === "deck" ? "Editable PowerPoint with native charts" : f.kind === "social" ? "PNG images and captions" : f.kind === "email" ? "HTML email, images and a plain-text version" : f.kind === "blog" ? "Header image, charts and the post for WordPress" : f.kind === "web" ? "Block markup and page settings for WordPress" : f.kind === "illustration" ? "HTML block, plus still images" : f.describe;
+  const PRESETS = {
+    screen: { label: "Screen", hint: "PDFs and images for email, the web and sharing.", print: false, marks: false, bleed: false, scale: 1, fonts: true, handoff: false },
+    office: { label: "Office print", hint: "Adds a copy on plain white paper for office printers.", print: true, marks: false, bleed: false, scale: 1, fonts: true, handoff: false },
+    press: { label: "Commercial print", hint: "Adds press PDFs with crop marks and trim boxes; cards get 1/8 in bleed.", print: false, marks: true, bleed: true, scale: 2, fonts: true, handoff: false },
+    handoff: { label: "Hand-off", hint: "Everything a designer or agency needs to take it further.", print: true, marks: true, bleed: true, scale: 2, fonts: true, handoff: true },
+  };
+  let preset = "screen";
   const { root, close } = modal(`<div class="dhead"><h2>Export</h2><button class="btn ghost icon" data-close title="Close">${icon("x")}</button></div>
-    <div class="dbody"><p class="muted">Each format is built in the brand, checked against the approved words, and saved to the folder below. Formats that changed since their last export are selected.</p>
+    <div class="dbody">
+      <div id="x-sign"></div>
+      <div class="field"><span class="lb">Preset</span><div class="seg wide" id="x-preset">${Object.entries(PRESETS).map(([k, v]) => `<button data-v="${k}" class="${k === preset ? "on" : ""}">${v.label}</button>`).join("")}</div><span class="hint" id="x-phint"></span></div>
       <div class="xlist">${fmts.map(f => `<label class="xrow"><input type="checkbox" data-x="${esc(f.name)}" ${pick.has(f.name) ? "checked" : ""}><span class="xth">${fmtThumb(p, f)}</span><span class="xbd"><b>${esc(f.label)}</b><span class="small muted">${esc(what(f))}</span></span>${fmtStatus(f)}</label>`).join("")}</div>
       <div class="xopts">
-        <label class="toggle" data-for="page"><input type="checkbox" id="x-print"> <span><b>Print copy on plain white paper</b><em>For office printers: the same page without the tinted ground, saved beside the screen PDF.</em></span></label>
-        <label class="toggle" data-for="card"><input type="checkbox" id="x-bleed"> <span><b>Bleed for a commercial printer</b><em>Adds 1/8 in on every edge of the card; backgrounds and cover photos run into it.</em></span></label>
+        <label class="toggle" data-for="page"><input type="checkbox" id="x-print"> <span><b>Office print copy</b><em>The same pages on plain white paper, without the tinted ground, beside the screen PDF.</em></span></label>
+        <label class="toggle" data-for="page"><input type="checkbox" id="x-marks"> <span><b>Press PDF with crop marks</b><em>Each page on a larger sheet with crop marks, a TrimBox and a BleedBox, saved as …-press.pdf. Sheets trim at the page edge.</em></span></label>
+        <label class="toggle" data-for="card"><input type="checkbox" id="x-bleed"> <span><b>Bleed on the card</b><em>1/8 in on every edge; backgrounds and cover photos run into it.</em></span></label>
+        <div class="toggle xseg" data-for="social"><span><b>Social image size</b><em>2× is for print and high-density screens.</em></span><div class="seg" id="x-scale"><button data-v="1" class="on">1× · 1080 px</button><button data-v="2">2× · 2160 px</button></div></div>
         <label class="toggle" data-for="deck"><input type="checkbox" id="x-fonts" checked> <span><b>Brand fonts for PowerPoint</b><em>A zip of the brand's fonts, so the deck can be edited and presented on any computer.</em></span></label>
+        <label class="toggle" data-for="any"><input type="checkbox" id="x-handoff"> <span><b>Hand-off package</b><em>A spec sheet (trim, bleed, colours in hex and RGB, type in points), the words as plain text, full-size images and the brand fonts.</em></span></label>
+        <p class="small muted xnote">${icon("info", "sm")} Files are RGB with sRGB images. For CMYK or PDF/X, convert with your printer's profile; the spec sheet lists every colour.</p>
       </div>
-      <div class="field"><span class="lb">Save to</span><div class="dest"><span id="x-dest">${esc(dest || "Choose a folder…")}</span><button class="btn sm" id="x-choose">${icon("folder-open", "sm")}Change…</button></div></div>
+      <div class="field"><span class="lb">Save to</span><div class="dest"><span id="x-dest" title="${esc(dest || "")}">${esc(dest ? await friendly(dest) : "Choose a folder…")}</span><button class="btn sm" id="x-choose">${icon("folder-open", "sm")}Change…</button></div></div>
     </div>
     <div class="dfoot"><span class="small muted" id="x-count"></span><div class="spacer"></div><button class="btn" data-close>Cancel</button><button class="btn primary" id="x-go">${icon("export", "sm")}Export</button></div>`);
+  const signBox = () => {
+    $("#x-sign", root).innerHTML = p.needsSignoff ? `<div class="warnbox xsign">${icon("warning-circle")}<div><b>Words v${p.version} aren't approved yet</b><span>${esc(signedBy(p))}. These files would carry wording no one has signed off.</span><div class="row"><button class="btn sm primary" id="x-approve" ${countChecks(p.content) ? "disabled" : ""}>${icon("seal-check", "sm")}Approve v${p.version}, then export</button><button class="btn sm" id="x-review">Review the changes</button></div></div></div>` : "";
+    const a = $("#x-approve", root);
+    if (a) a.addEventListener("click", async () => { try { await call("words:approve", slug); p = await call("piece:get", slug); if (S.slug === slug) S.piece = p; signBox(); sync(); toast(`Approved v${p.version}`); } catch (e) { toast(e.message, "error"); } });
+    const rv = $("#x-review", root);
+    if (rv) rv.addEventListener("click", () => { close(); if (S.slug !== slug) openPiece(slug, "words"); else { S.tab = "words"; renderContent(); } });
+  };
+  let scale = 1;
+  const apply = k => {
+    preset = k; const v = PRESETS[k];
+    $$("#x-preset button", root).forEach(b => b.classList.toggle("on", b.dataset.v === k));
+    $("#x-phint", root).textContent = v.hint;
+    $("#x-print", root).checked = v.print; $("#x-marks", root).checked = v.marks; $("#x-bleed", root).checked = v.bleed; $("#x-fonts", root).checked = v.fonts; $("#x-handoff", root).checked = v.handoff;
+    scale = v.scale; $$("#x-scale button", root).forEach(b => b.classList.toggle("on", +b.dataset.v === scale));
+  };
   const sync = () => {
     $("#x-count", root).textContent = plural(pick.size, "format");
     $("#x-go", root).disabled = !pick.size || !dest;
-    const show = { page: fmts.some(f => pick.has(f.name) && f.kind === "sheet"), card: has(/^5x7/), deck: has(/^deck/) };
+    $("#x-go", root).innerHTML = `${icon("export", "sm")}${p.needsSignoff ? "Export anyway" : "Export"}`;
+    $("#x-go", root).classList.toggle("primary", !p.needsSignoff);
+    const sel = fmts.filter(f => pick.has(f.name));
+    const show = { page: sel.some(f => f.kind === "sheet"), card: sel.some(f => /^5x7/.test(f.name)), deck: sel.some(f => /^deck/.test(f.name)), social: sel.some(f => f.kind === "social"), any: sel.length > 0 };
     $$(".xopts [data-for]", root).forEach(l => { l.hidden = !show[l.dataset.for]; });
   };
-  sync();
+  signBox(); apply(preset); sync();
+  $("#x-preset", root).addEventListener("click", e => { const b = e.target.closest("button[data-v]"); if (b) apply(b.dataset.v); });
+  $("#x-scale", root).addEventListener("click", e => { const b = e.target.closest("button[data-v]"); if (b) { scale = +b.dataset.v; $$("#x-scale button", root).forEach(x => x.classList.toggle("on", x === b)); } });
   root.addEventListener("change", e => { const c = e.target.closest("[data-x]"); if (c) { c.checked ? pick.add(c.dataset.x) : pick.delete(c.dataset.x); sync(); } });
-  $("#x-choose", root).addEventListener("click", async () => { const d = await call("export:choose", slug); if (d) { dest = d; $("#x-dest", root).textContent = d; sync(); } });
+  $("#x-choose", root).addEventListener("click", async () => { const d = await call("export:choose", slug); if (d) { dest = d; const el = $("#x-dest", root); el.textContent = await friendly(d); el.title = d; sync(); } });
   $("#x-go", root).addEventListener("click", async () => {
     const names = fmts.filter(f => pick.has(f.name)).map(f => f.name);
-    await call("export:run", slug, names, dest, { print: $("#x-print", root).checked, bleed: $("#x-bleed", root).checked, fonts: $("#x-fonts", root).checked });
+    await call("export:run", slug, names, dest, { print: $("#x-print", root).checked, marks: $("#x-marks", root).checked, bleed: $("#x-bleed", root).checked, fonts: $("#x-fonts", root).checked, handoff: $("#x-handoff", root).checked, scale });
     close();
   });
 }
@@ -722,6 +767,7 @@ async function settingsDialog(tab = "general") {
     <div class="stabs"><button data-st="general">General</button><button data-st="assistant">Assistant</button><button data-st="advanced">Advanced</button></div>
     <div class="dbody">
       <section data-sp="general">
+        <div class="field"><label for="st-name">Your name</label><input id="st-name" value="${esc(s.name || "")}" placeholder="Shown on your comments, for the people you work with"></div>
         <div class="field"><span class="lb">Workspace</span><div class="dest"><span>${esc(S.ws || "None open")}</span><button class="btn sm" data-sact="reveal">${icon("folder-open", "sm")}Show</button><button class="btn sm" data-sact="switch">Switch…</button></div></div>
         <div class="field"><span class="lb">Appearance</span><div class="seg wide" id="st-theme">${[["system", "Match the computer"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => `<button data-v="${v}" class="${(s.theme || "system") === v ? "on" : ""}">${l}</button>`).join("")}</div></div>
         <label class="toggle"><input type="checkbox" id="st-tech"${s.technical ? " checked" : ""}> Show technical details (file names, paths and the assistant's steps)</label>
@@ -741,13 +787,13 @@ async function settingsDialog(tab = "general") {
         <p class="small muted">Prism Studio ${esc(S.init.version)} · Prism kit ${esc(S.init.kit.version || "?")}${S.claude.version ? ` · ${esc(S.claude.version)}` : ""}</p>
       </section>
     </div>
-    <div class="dfoot"><div class="spacer"></div><button class="btn" data-close>Cancel</button><button class="btn primary" id="st-save">Save</button></div>`);
+    <div class="dfoot"><span class="small muted" id="st-saved">${icon("check-circle", "sm")} Changes apply right away</span><div class="spacer"></div><button class="btn primary" data-close>Done</button></div>`);
   let theme = s.theme || "system";
   const show = t => { $$("[data-st]", root).forEach(b => b.classList.toggle("on", b.dataset.st === t)); $$("[data-sp]", root).forEach(x => { x.hidden = x.dataset.sp !== t; }); };
   show(tab);
   root.addEventListener("click", async e => {
     const st = e.target.closest("[data-st]"); if (st) show(st.dataset.st);
-    const th = e.target.closest("#st-theme [data-v]"); if (th) { theme = th.dataset.v; $$("#st-theme button", root).forEach(b => b.classList.toggle("on", b === th)); }
+    const th = e.target.closest("#st-theme [data-v]"); if (th) { theme = th.dataset.v; $$("#st-theme button", root).forEach(b => b.classList.toggle("on", b === th)); persist(); }
     const a = e.target.closest("[data-sact]");
     if (a && a.dataset.sact === "reveal") call("files:reveal", null);
     if (a && a.dataset.sact === "switch") { close(); act("ws-choose"); }
@@ -756,14 +802,16 @@ async function settingsDialog(tab = "general") {
     const el = $("#st-checks", root); if (!el) return;
     el.innerHTML = list.map(t => `<div class="chk${t.ok ? "" : " no"}${t.optional ? "" : " req"}">${icon(t.ok ? "check-circle" : "warning")}<div><b>${esc(t.label)}</b> <span class="small muted">${esc(t.why)}</span><div class="small ${t.ok ? "muted mono" : ""}">${t.ok ? esc(`${t.version || ""} · ${t.path}`) : esc(t.help)}</div></div></div>`).join("");
   }).catch(e => { const el = $("#st-checks", root); if (el) el.textContent = e.message; });
-  $("#st-save", root).addEventListener("click", async () => {
-    await call("settings:set", { claudePath: $("#st-claude", root).value.trim(), permissionMode: $("#st-perm", root).value, allowCommands: $("#st-cmd", root).checked,
+  root.addEventListener("change", () => persist());
+  root.addEventListener("input", debounce(() => persist(), 600));
+  async function persist() {
+    await call("settings:set", { name: $("#st-name", root).value.trim(), claudePath: $("#st-claude", root).value.trim(), permissionMode: $("#st-perm", root).value, allowCommands: $("#st-cmd", root).checked,
       useBundledPlugin: $("#st-bundled", root).checked, model: $("#st-model", root).value.trim(), pluginDir: $("#st-plugin", root).value.trim(), bashPath: $("#st-bash", root).value.trim(),
       theme, technical: $("#st-tech", root).checked });
     S.init = await call("app:init"); S.claude = S.init.claude; S.technical = !!S.init.settings.technical;
-    close(); toast("Settings saved");
+    const sv = $("#st-saved", root); if (sv) { sv.innerHTML = `${icon("check-circle", "sm")} Saved`; setTimeout(() => { if (sv.isConnected) sv.innerHTML = `${icon("check-circle", "sm")} Changes apply right away`; }, 1400); }
     if (S.ws) { renderSide(); renderContent(); renderClaude(); }
-  });
+  }
 }
 
 async function findFolders() {
@@ -889,7 +937,7 @@ function searchBox() {
     const friendlyFile = i => S.technical ? i.rel.split("/").pop() : (/-captions\.md$/.test(i.rel) ? "Captions" : where(i.rel) === i.rel.split("/").pop() ? i.rel.split("/").pop() : where(i.rel));
     box.innerHTML = ((sec("Pieces", "piece", i => `<div class="rt">${th(i.slug)}</div><div class="rb"><b>${hl(i.title, v)}</b><span>${esc(i.stage)}</span></div>`)
       + sec("Files", "file", i => `<div class="rt">${icon(fileIcon(i.rel), "sm")}</div><div class="rb"><b>${hl(friendlyFile(i), v)}</b><span>${esc(i.title)}</span></div>`)
-      + sec("In the words", "text", i => `<div class="rt">${th(i.slug)}</div><div class="rb"><b>${esc(i.title)} <span class="muted">· ${esc(where(i.rel))}</span></b><span>${hl(i.snippet, v)}</span></div>`)) || `<p class="small muted" style="padding:10px">Nothing matches “${esc(v)}”.</p>`) + `<div class="rfoot"><span><kbd>↑</kbd><kbd>↓</kbd> to move</span><span><kbd>Enter</kbd> to open</span><span><kbd>Esc</kbd> to close</span></div>`;
+      + sec("In the words", "text", i => `<div class="rt">${th(i.slug)}</div><div class="rb"><b>${esc(i.title)} <span class="muted">· ${esc(where(i.rel))}</span></b><span>${hl(i.snippet, v)}</span></div>`)) || `<p class="small muted" style="padding:10px">Nothing matches “${esc(v)}”.</p>`) + `<div class="rfoot"><span><kbd>${icon("arrow-up", "sm")}</kbd><kbd>${icon("arrow-down", "sm")}</kbd>to move</span><span><kbd>${icon("arrow-elbow-down-left", "sm")}</kbd>to open</span><span><kbd>Esc</kbd>to close</span></div>`;
     box.hidden = false;
   };
   const go = i => {
@@ -1063,7 +1111,7 @@ function paraEdit(el) {
 
 function designCtx() {
   return {
-    S, call, toast, icon, esc, say, cowork, exportDialog,
+    S, call, toast, icon, esc, say, cowork, exportDialog, threadsHtml,
     back: async () => { S.design = null; shell(); S.view = "piece"; await refresh(); },
   };
 }
@@ -1110,7 +1158,11 @@ function events() {
   on("task", taskEvent);
   on("toast", t => toast(t.text, t.kind));
   on("comments", ({ slug }) => { if (slug === S.slug) afterComment().catch(() => {}); });
-  on("preview", ev => { if (S.design && S.design.onPreview) S.design.onPreview(ev); });
+  on("thumbs", ({ slug }) => refreshSoon([slug]));
+  on("preview", ev => {
+    const key = `${ev.slug}/${ev.name}`, was = S.live[key];
+    S.live[key] = ev.state === "building" ? "building" : "";
+    if (!S.design && S.view === "piece" && S.slug === ev.slug && was !== S.live[key] && (S.tab === "formats" || S.tab === "overview")) { const c = $("#content"), y = c ? c.scrollTop : 0; renderContent(); if (c) c.scrollTop = y; } if (S.design && S.design.onPreview) S.design.onPreview(ev); });
   on("claude", ev => {
     const key = ev.slug || "";
     const list = S.live[key] = S.live[key] || [];
