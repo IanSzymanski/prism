@@ -1,7 +1,7 @@
 {
   "name": "prism-studio",
   "productName": "Prism Studio",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A desktop home for Prism pieces: make them with Claude, keep them as local files, organize them, open design mode and build every output with the Prism kit.",
   "main": "main.js",
   "private": true,
@@ -17,6 +17,7 @@
     "test": "node --test test/lib.test.js test/edit.test.js",
     "test:e2e": "node test/e2e.js",
     "icons": "node build/make-icons.js",
+    "check:plugin": "node ../tools/check-plugin.js",
     "dist": "electron-builder --publish never",
     "dist:mac": "electron-builder --mac --publish never",
     "dist:win": "electron-builder --win --publish never",
@@ -34,6 +35,7 @@
       "output": "dist",
       "buildResources": "build"
     },
+    "afterPack": "./build/check-plugin.js",
     "files": [
       "main.js",
       "preload.js",

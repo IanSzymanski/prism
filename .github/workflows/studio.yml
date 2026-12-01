@@ -61,12 +61,21 @@ jobs:
       run:
         working-directory: studio
     steps:
+      # GitHub's Windows runners check out with core.autocrlf=true, which turned the bundled plugin CRLF (2.1.1): the brands'
+      # pinned files no longer matched and the kit refused to build. .gitattributes forces LF; this keeps git from converting
+      # anything .gitattributes doesn't cover. (It runs before the checkout, so not in studio/.)
+      - name: No line-ending conversion on checkout
+        if: runner.os == 'Windows'
+        working-directory: .
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: studio/package-lock.json
+      - name: Plugin files (LF line endings, the brands' pinned hashes)
+        run: node ../tools/check-plugin.js
       - name: Install
         run: npm ci
         env:

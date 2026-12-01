@@ -22,6 +22,8 @@ jobs:
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must be x.y.z, not: $VERSION"; exit 1; }
           stamped="$(cat plugin/prism/skills/prism-produce/kit/VERSION)"
           [ "$stamped" = "$VERSION" ] || { echo "kit/VERSION says $stamped, not $VERSION: run tools/build.py $VERSION and merge first"; exit 1; }
+      - name: Plugin files (LF line endings, the brands' pinned hashes)
+        run: node tools/check-plugin.js
       - name: Build the plugin zip
         env:
           VERSION: ${{ inputs.version }}

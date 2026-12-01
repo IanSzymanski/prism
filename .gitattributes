@@ -1,9 +1,37 @@
+# Line endings. Every text file is stored with LF and checked out with LF on every machine, whatever core.autocrlf says
+# (Windows and GitHub's Windows runners default it to true). The kit pins its brands' files by SHA-256 and its scripts and
+# Markdown parsers expect LF, so a CRLF checkout (the Studio Windows installer, 2.1.1) refuses to build a brand.
+* text=auto eol=lf
+
+# Windows scripts need CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# A brand's snapshot is a byte-for-byte copy of its design system, pinned in its profile.json: never convert it.
+# (brands/prism/snapshot/licenses/OFL-IBMPlex.txt is CRLF upstream, and its CRLF bytes are what the profile pins.)
+plugin/prism/skills/prism-produce/kit/brands/*/snapshot/** -text
+# Studio's copy of the same license, kept as published.
+studio/ui/fonts/OFL-IBMPlex.txt -text
+
+# Binary files.
 *.ttf binary
 *.otf binary
 *.woff binary
 *.woff2 binary
+*.eot binary
 *.png binary
 *.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.icns binary
 *.pdf binary
 *.pptx binary
+*.docx binary
+*.xlsx binary
 *.zip binary
+*.gz binary
+*.mp4 binary
+*.mov binary
+*.webm binary

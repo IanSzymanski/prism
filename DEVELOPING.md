@@ -61,7 +61,7 @@ Also:
 | `fixtures/` | One sample per output type, used for every regression build |
 | `guide/` | The user guide, built as a sheet |
 | `tests/` | The test suites (below), `diff-builds.py`, the frozen `reference-0.13.1/` sources and the `f15/` co-op test kit |
-| `tools/` | `build.py` (stamps the version, checks the tutorial, zips the plugin into `dist/`), `check-tutorial.py`, `pin-profile.js`, `add-brand.py`, `brand-art/` |
+| `tools/` | `build.py` (stamps the version, checks the tutorial, zips the plugin into `dist/`), `check-tutorial.py`, `check-plugin.js` (the plugin's text files are LF and every brand's pinned files match), `pin-profile.js`, `add-brand.py`, `brand-art/` |
 | `fonttools/` | `add_arrows.py`, which added ← → ↑ ↓ to the kit fonts |
 | `chatgpt/` | **Deprecated.** The frozen ChatGPT edition builder; not updated or built |
 | `studio/` | Prism Studio, the desktop app: an Electron shell around the plugin and its kit (workspace library, design mode on the kit's boards, builds, Claude Code). Its own README, tests and packaging; `.github/workflows/studio.yml` tests it and builds the Mac and Windows installers |
@@ -154,6 +154,8 @@ python3 tests/core-brand-free.test.py  # no brand is named in core; defaults com
 **Prism Studio** (`studio/`) has its own suites: `npm test` (the library, including a real board read-back and sheet build through the kit) and `xvfb-run -a npm run test:e2e` (the app driven end to end). Studio reads what the kit writes (`wire/<format>/wire.json`'s `sourceHash`, `.prism/state.json`, `run.sh tag`, `wire-diff`'s report lines), so a change to those keeps `studio/lib` in step; `.github/workflows/studio.yml` runs both on every pull request that touches `studio/` or `plugin/`.
 
 **CI** (`.github/workflows/ci.yml`) runs every suite on each pull request and push to main, with the kit set up as a workspace would (`run.sh setup all`); the website illustration suite and the check of core blocks with WordPress's own block library (`PRISM_WP_MODULES`) run nightly and from **Actions > CI > Run workflow**.
+
+**Line endings:** the plugin ships LF, and each brand's `profile.json` pins its files' bytes by SHA-256, so a converted file stops every build in that brand. `.gitattributes` keeps every checkout LF whatever `core.autocrlf` says (a brand's `snapshot/` is never converted: it is the design system byte for byte, CRLF included where upstream has it). `node tools/check-plugin.js [plugin folder]` fails on a text file with CRLF or a pinned file that doesn't match; CI runs it on every pull request (once on a Windows checkout too), the Release and Studio workflows before they build, and Studio's packaging on the copy inside the app.
 
 **Regression rule:** before a change, build every fixture (and the guide) with the current kit; after it, build again and run `python3 tests/diff-builds.py BEFORE AFTER`. PDFs and PNGs are compared pixel by pixel, decks by slide XML and media, text outputs line by line. Two runs of an unchanged kit differ by nothing, so any reported difference is real and needs a reason.
 
