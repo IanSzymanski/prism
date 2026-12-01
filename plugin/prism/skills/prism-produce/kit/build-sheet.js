@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Markdown -> sheet, brochure or 5x7 card PDF in the document's brand. Usage: node build-sheet.js sheet.md [out.pdf] [--html] [--print]
+// Markdown -> sheet, brochure or 5x7 card PDF in the document's brand. Usage: node build-sheet.js sheet.md [out.pdf] [--html] [--print] [--canvas page.html]
+// --canvas also writes the page as printed, each block tagged with its design-mode id, for Prism Studio's live canvas (marks.js).
 const { execFileSync, spawnSync } = require("child_process");
 const path = require("path"), fs = require("fs"), os = require("os");
 const { chromium } = require("playwright");
@@ -11,6 +12,7 @@ const pdf = path.resolve(args.find(a => a.endsWith(".pdf")) || md.replace(/\.md$
 require("./check-numbers.js").gate(md, "sheet");
 const here = __dirname, B = require("./brand.js")(md), css = B.stylesheet(path.join(here, "prism-sheet.css"));
 const html = md.replace(/\.md$/, ".sheet.html");
+const M = require("./marks.js"), canvasFile = M.option(args), marks = canvasFile ? M.pandocArgs(md, here) : null;
 // --print: the same piece on a plain white page, so office printers don't tint the sheet; the glow and tinted blocks stay.
 const printCopy = args.includes("--print"), surface = printCopy ? "#FFFFFF" : B.color("prism-color-surface");
 // `format: brochure` in the front matter builds a Letter trifold, `format: 5x7` a two-sided 5 x 7 in card; both print at true size
@@ -80,7 +82,7 @@ const info = {
 let layMeta = null;
 // pandoc with its errors captured (a filter's own message is the whole story) and the safety filter's notes passed on.
 function pandocSafe(args) {
-  const r = spawnSync("pandoc", args, { env: B.env(), encoding: "utf8", stdio: ["ignore", "inherit", "pipe"], maxBuffer: 1 << 26 });
+  const r = spawnSync("pandoc", args, { env: { ...B.env(), ...(marks ? marks.env : {}) }, encoding: "utf8", stdio: ["ignore", "inherit", "pipe"], maxBuffer: 1 << 26 });
   for (const l of String(r.stderr || "").split("\n")) if (l.startsWith("[safe]")) console.warn(l);
   if (r.status !== 0) { const e = new Error(r.error ? r.error.message : `pandoc failed:\n${String(r.stderr || "").trim()}`); e.stderr = r.stderr; throw e; }
 }
@@ -95,11 +97,11 @@ try { pandocSafe([md, "-s", "--template", path.join(here, card ? "prism-5x7.html
   // A brand layout's own CSS, after the brand's layers, only in that layout.
   ...(lay && lay.cssFile ? ["--css", "file://" + B.stylesheet(lay.cssFile, `brand-layout-${format}-${picked.layout}.css`)] : []),
   ...(layMeta ? ["--metadata-file", layMeta] : []), ...(base === "sidebar" && !panels ? ["-M", "prism-layout-base=sidebar"] : []),
-  "--lua-filter", path.join(here, "prism-safe.lua"), "--lua-filter", path.join(here, "prism-sheet.lua"), "--lua-filter", path.join(here, "prism-charts.lua"), "--lua-filter", path.join(here, "prism-unbroken.lua"), "--wrap=none",
+  ...(marks ? marks.first : []), "--lua-filter", path.join(here, "prism-safe.lua"), "--lua-filter", path.join(here, "prism-sheet.lua"), "--lua-filter", path.join(here, "prism-charts.lua"), "--lua-filter", path.join(here, "prism-unbroken.lua"), ...(marks ? marks.last : []), "--wrap=none",
   "-V", "prism-logo=file://" + B.asset("prism-asset-logo"), "-V", "brand-name=" + B.name, "-V", "brand-contact=" + (B.content.contact || ""), "-V", "lang=" + info.lang, ...(card ? ["-V", "card-size=" + cardSize] : []), ...sheetVars.flatMap(v => ["-V", v]), "--resource-path", path.dirname(md), "-o", html]); }
 // A filter's own message (a 5x7 card with three sides) is the whole story; pandoc's stack trace is not.
 catch (e) { const m = /\d+: ((?:5x7|chart): .*)/.exec(String(e.stderr || "")); if (!m) throw e; console.error("[sheet] " + m[1]); process.exit(1); }
-finally { if (layMeta) fs.rmSync(path.dirname(layMeta), { recursive: true, force: true }); }
+finally { if (layMeta) fs.rmSync(path.dirname(layMeta), { recursive: true, force: true }); if (marks) marks.done(); }
 
 // Runs inside the page: tags image orientation, checks print resolution, and bakes fade and shadow
 // into solid pixels on the background colour (PDF viewers blend transparency inconsistently).
@@ -231,6 +233,7 @@ function scrimRgb() { let h = "#000000"; try { h = B.color("prism-color-dark-dee
   const page = await browser.newPage({ viewport: { width: panels ? 1056 : 907, height: 1200 } });
   await page.goto("file://" + html, { waitUntil: "networkidle" });
   await page.evaluate(() => document.fonts.ready);
+  if (canvasFile) await page.evaluate(M.tag);
   await page.emulateMedia({ media: "print" });
   // Light surfaces only: a dark-themed block keeps its own.
   if (printCopy) await page.addStyleTag({ content: `:root{--prism-color-surface:${surface}}` });
@@ -290,6 +293,8 @@ function scrimRgb() { let h = "#000000"; try { h = B.color("prism-color-dark-dee
   if (checks.includes("orphans")) warnings.push(...await page.evaluate(require("./sheet-checks.js").orphans));
   if (!card && checks.includes("variety")) warnings.push(...await page.evaluate(require("./sheet-checks.js").variety));
   for (const w of warnings) console.warn("[sheet] " + w);
+  // The live canvas: blocks tagged and, for a sheet, an anchor per box so the PDF records where each one landed.
+  const canvasInfo = canvasFile ? await page.evaluate(M.anchor, { scale: panels ? 1 : 0.9, paged: !panels, media: "print" }) : null;
   // Sheets print at 90% (every size in prism-sheet.css was tuned at that scale); brochures print at true size.
   const print = () => page.pdf({ path: pdf, preferCSSPageSize: true, printBackground: true, scale: panels ? 1 : 0.9 });
   const count = buf => (buf.toString("latin1").match(/\/Type\s*\/Page[^s]/g) || []).length;
@@ -298,6 +303,7 @@ function scrimRgb() { let h = "#000000"; try { h = B.color("prism-color-dark-dee
     await page.addStyleTag({ content: "@page{@bottom-right{content:none}}" });
     await print();
   }
+  if (canvasFile) await M.write(page, canvasFile, { ...canvasInfo, format, pages: count(fs.readFileSync(pdf)), warnings });
   await browser.close();
   if (!args.includes("--html")) fs.unlinkSync(html);
   // Whole-line text runs, so copy, search and screen readers get words rather than letters; skipped with a note if pikepdf is missing.

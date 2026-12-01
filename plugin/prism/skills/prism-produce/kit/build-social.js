@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Markdown -> social images (PNG) in the document's brand, plus a captions file. Usage: node build-social.js posts.md [outdir]
+// Markdown -> social images (PNG) in the document's brand, plus a captions file. Usage: node build-social.js posts.md [outdir] [--canvas page.html]
+// --canvas also writes the page of posts as captured, each block tagged with its design-mode id, for Prism Studio (marks.js).
 const { execFileSync } = require("child_process");
 const path = require("path"), fs = require("fs");
 const { chromium } = require("playwright");
@@ -53,14 +54,16 @@ function storyCheck(post) {
 }
 const html = md.replace(/\.md$/, ".social.html");
 fs.mkdirSync(outDir, { recursive: true });
+const M = require("./marks.js"), canvasFile = M.option(process.argv.slice(2)), marks = canvasFile ? M.pandocArgs(md, here) : null;
 
 execFileSync("pandoc", [md, "-s", "--template", path.join(here, "prism-social.html"),
   "--css", "file://" + B.icons.css,
   "--css", "file://" + B.css, "--css", "file://" + B.stylesheet(path.join(here, "prism-sheet.css")),
   "--css", "file://" + B.stylesheet(path.join(here, "prism-social.css")),
   ...[B.layer("sheet"), B.layer("social")].filter(Boolean).flatMap(f => ["--css", "file://" + f]),
-  "--lua-filter", path.join(here, "prism-safe.lua"), "--lua-filter", path.join(here, "prism-sheet.lua"), "--lua-filter", path.join(here, "prism-charts.lua"), "--lua-filter", path.join(here, "prism-unbroken.lua"),
-  "--wrap=none", "--resource-path", path.dirname(md), "-o", html], { env: B.env() });
+  ...(marks ? marks.first : []), "--lua-filter", path.join(here, "prism-safe.lua"), "--lua-filter", path.join(here, "prism-sheet.lua"), "--lua-filter", path.join(here, "prism-charts.lua"), "--lua-filter", path.join(here, "prism-unbroken.lua"), ...(marks ? marks.last : []),
+  "--wrap=none", "--resource-path", path.dirname(md), "-o", html], { env: { ...B.env(), ...(marks ? marks.env : {}) } });
+if (marks) marks.done();
 
 (async () => {
   const browser = await chromium.launch({ ...(process.env.PRISM_CHROMIUM ? { executablePath: process.env.PRISM_CHROMIUM } : {}) });
@@ -68,6 +71,7 @@ execFileSync("pandoc", [md, "-s", "--template", path.join(here, "prism-social.ht
   const page = await browser.newPage({ viewport: { width: 8000, height: 1500 }, deviceScaleFactor: process.argv.includes("--2x") ? 2 : 1 });
   await page.goto("file://" + html, { waitUntil: "networkidle" });
   await page.evaluate(() => document.fonts.ready);
+  if (canvasFile) await page.evaluate(M.tag);
   // options.social: the checks (words, layout, color, photo, stats) read the posts before anything else changes them;
   // numbers: false first drops the 01, 02 point numbers on carousel panels, so the layout check sees the panels as drawn.
   const SC = require("./social-checks.js"), checks = B.option("social.checks", []);
@@ -90,6 +94,7 @@ execFileSync("pandoc", [md, "-s", "--template", path.join(here, "prism-social.ht
   for (const w of await page.evaluate(require("./inlogo.js").pick)) console.warn("[social] " + w);
   // QR codes: contrast with what is behind them (screens, so no print-size check).
   for (const w of await page.evaluate(require("./qr.js").check, null)) console.warn("[social] " + w);
+  if (canvasFile) await M.write(page, canvasFile, { ...(await page.evaluate(M.anchor, { scale: 1, paged: false, media: "screen" })), format: "social" });
   const posts = await page.$$(".post");
   let captions = "# Post copy\n\nPaste each section with the image of the same name.\n\n";
   const missing = [], unsafe = [];

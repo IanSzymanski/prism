@@ -2,7 +2,7 @@
 // kit's tools are here; set PRISM_STUDIO_SKIP_KIT=1 to skip them.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("fs"), os = require("os"), path = require("path"), crypto = require("crypto");
+const fs = require("fs"), os = require("os"), path = require("path"), crypto = require("crypto"), url = require("url");
 const W = require("../lib/workspace");
 const B = require("../lib/board");
 const C = require("../lib/claude");
@@ -350,6 +350,66 @@ test("a build and a preview of the same format at once both finish (they take tu
   assert.equal(p.ok, true, p.error);
   assert.deepEqual(order, ["build", "preview"], "the second waits for the first");
   assert.equal(kit.queues.size, 0, "nothing left queued");
+});
+
+test("a preview build writes the live canvas: the page as built, every board block tagged, served from the workspace", { skip: !kitReady && "no kit tools here", timeout: 600000 }, async () => {
+  const Cv = require("../lib/canvas");
+  const s = sampleWorkspace();
+  const kit = new K.Kit({ settings: {} });
+  const p = await kit.preview(s.ws, s.design, "sheet");
+  assert.equal(p.ok, true, p.error);
+  assert.equal(p.canvas, ".prism/studio/preview/sheet.canvas.html");
+  await kit.boards(s.ws, s.design, ["sheet"]);
+  const dir = path.join(s.ws, s.design);
+  const cv = Cv.load(s.ws, dir, "sheet");
+  assert.ok(cv.exists && cv.fresh, "the canvas is there and as new as the format file");
+  const board = JSON.parse(fs.readFileSync(path.join(dir, "wire", "sheet", "wire.json"), "utf8"));
+  const tagged = new Set([...cv.html.matchAll(/data-pb="([^"]+)"/g)].flatMap(m => m[1].split(" ")));
+  assert.deepEqual(board.blocks.map(b => b.id).filter(id => !tagged.has(id)), [], "every board block is on the page under its id");
+  assert.ok(cv.meta.paged && cv.meta.pages >= 1 && cv.meta.page.height > 1000, `a paged sheet with its geometry: ${JSON.stringify(cv.meta.page)}`);
+  assert.doesNotMatch(cv.css + cv.html, /(^|[^p])file:\/\//, "no file:// address is left for the page to reach");
+  assert.match(cv.css, /pfile:\/\/ws\/\.prism-kit\//, "the brand's fonts and assets come from the workspace's kit");
+  fs.writeFileSync(path.join(dir, "formats", "sheet.md"), fs.readFileSync(path.join(dir, "formats", "sheet.md"), "utf8") + "\n");
+  assert.equal(Cv.load(s.ws, dir, "sheet").fresh, false, "an edit since the build makes the canvas out of date");
+});
+
+test("the live canvas loader keeps the page inside the workspace", () => {
+  const Cv = require("../lib/canvas");
+  const ws = W.createWorkspace(tmp()), slug = W.createPiece(ws, { title: "Canvas" }), dir = path.join(ws, slug);
+  const outside = tmp();
+  fs.mkdirSync(path.join(ws, ".prism-kit", "fonts"), { recursive: true });
+  fs.writeFileSync(path.join(ws, ".prism-kit", "brand.css"), `@font-face{src:url("./fonts/a.woff2")}.logo{background:url("${url.pathToFileURL(path.join(ws, ".prism-kit", "logo.png"))}")}.x{background:url("${url.pathToFileURL(path.join(outside, "x.png"))}")}.d{background:url("data:image/png;base64,AAAA")}`);
+  fs.writeFileSync(path.join(outside, "evil.css"), "body{color:red}");
+  fs.writeFileSync(path.join(dir, "formats", "sheet.md"), "---\ntitle: T\n---\n\nText.\n");
+  const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="stylesheet" href="${url.pathToFileURL(path.join(ws, ".prism-kit", "brand.css"))}"><link rel="stylesheet" href="${url.pathToFileURL(path.join(outside, "evil.css"))}"><style>@page{@bottom-left{content:"Brand · T"}}</style><meta name="prism-canvas" content="{&quot;paged&quot;:true,&quot;scale&quot;:0.9}"></head>`
+    + `<body class="hero-small"><main><p data-pb="b00">Hi <img src="${url.pathToFileURL(path.join(dir, "formats", "images", "a b.jpg"))}"><img src="${url.pathToFileURL(path.join(outside, "y.jpg"))}"></p><div style="background-image: url(&quot;${url.pathToFileURL(path.join(dir, "bg.png"))}&quot;)"></div></main></body></html>`;
+  fs.mkdirSync(path.join(dir, ".prism", "studio", "preview"), { recursive: true });
+  fs.writeFileSync(Cv.canvasPath(dir, "sheet"), page);
+  const cv = Cv.load(ws, dir, "sheet");
+  assert.ok(cv.exists && cv.fresh);
+  assert.deepEqual(cv.meta, { paged: true, scale: 0.9 });
+  assert.match(cv.css, /url\("pfile:\/\/ws\/\.prism-kit\/fonts\/a\.woff2"\)/, "a stylesheet's own relative url is resolved against its folder");
+  assert.match(cv.css, /url\("pfile:\/\/ws\/\.prism-kit\/logo\.png"\)/);
+  assert.match(cv.css, /\.x\{background:none\}/, "a file outside the workspace is dropped");
+  assert.match(cv.css, /data:image\/png;base64,AAAA/, "data addresses stay");
+  assert.doesNotMatch(cv.css, /color:red/, "a stylesheet outside the workspace isn't read");
+  assert.match(cv.css, /@bottom-left\{content:"Brand · T"\}/, "the page's own style blocks come along");
+  assert.match(cv.html, new RegExp(`src="pfile://ws/${slug}/formats/images/a%20b\\.jpg"`));
+  assert.doesNotMatch(cv.html, /y\.jpg/, "a picture outside the workspace loses its address");
+  assert.match(cv.html, new RegExp(`url\\(&quot;pfile://ws/${slug}/bg\\.png&quot;\\)`));
+  assert.deepEqual(cv.bodyAttrs, [["class", "hero-small"]]);
+  assert.deepEqual(cv.htmlAttrs, [["lang", "en"]]);
+});
+
+test("words retyped on the page find their place on the board through the page's typography", async () => {
+  const { place, fold } = await import("../ui/transfer.js");
+  const apply = (t, h) => h ? t.slice(0, h.start) + h.text + t.slice(h.end) : null;
+  assert.equal(apply("as soon as it's drafted.", place("as soon as it's drafted.", "as soon as it’s drafted.", "as soon as it’s ready.")), "as soon as it's ready.", "curly on the page, straight on the board: the board keeps its own");
+  assert.equal(apply("A slow start -- one team...", place("A slow start -- one team...", "A slow start – one team…", "A slow start – two teams…")), "A slow start -- two teams...", "dashes and ellipses too");
+  assert.equal(apply("Schedule a demo.", place("Schedule a demo.", "Schedule a demo.", "Schedule a demo today.")), "Schedule a demo today.", "added at the end");
+  assert.equal(apply("Book here. Book here.", place("Book here. Book here.", "Book here.", "Book now.")), null, "words that appear twice with nothing around them to tell them apart aren't guessed at");
+  assert.equal(place("Same words.", "Same words.", "Same words."), null, "no change, no edit");
+  assert.equal(fold("a   b").text, "a b");
 });
 
 test("sign-off follows the words: a reused version number with other words needs approval, restored words don't", () => {

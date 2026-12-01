@@ -9,7 +9,7 @@ const CALLS = new Set([
   "board:layout", "board:image", "board:pending", "board:pendingClear", "preview:get", "preview:build", "history:list",
   "history:changes", "history:restore", "export:choose", "export:run", "piece:duplicate", "piece:trash", "words:flag",
   "words:edit", "words:approve", "history:read", "history:name", "comments:list", "comments:add", "comments:reply", "comments:resolve", "comments:remove", "ws:sample", "claude:undo", "kit:layouts", "export:reveal", "piece:rename", "export:defaultDest", "board:heading", "board:focus", "board:images", "path:friendly", "claude:status", "claude:send", "claude:stop", "claude:running", "claude:handoff",
-  "clipboard:write", "settings:set", "open:external",
+  "clipboard:write", "settings:set", "open:external", "canvas:load",
 ]);
 const EVENTS = new Set(["ws:changed", "task", "claude", "menu", "toast", "focus", "open-path", "preview", "comments", "thumbs"]);
 
