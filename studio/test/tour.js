@@ -202,7 +202,7 @@ async function launch(env) {
     await page.waitForFunction(() => /Saved/.test(document.querySelector("#d-status").textContent), null, { timeout: 90000 });
     await shot(page, "design-edited", "Changing the layout", "Set the closing card to Centered, moved 'The problem' heading down, then double-clicked a paragraph and added a sentence.");
     await page.click('#d-mode [data-v="split"]');
-    await page.waitForSelector(".pvpdf", { timeout: 90000 });
+    await page.waitForSelector(".pdfpage canvas", { timeout: 90000 });
     await page.waitForTimeout(2500);
     await shot(page, "design-split", "Seeing the real file", "Clicked Split in the toolbar.");
     await page.click('#d-tabs button[data-v="carousel"]');
@@ -241,7 +241,7 @@ async function launch(env) {
     await page.waitForSelector(".stage iframe");
     await saved();
     await page.click('#d-mode [data-v="split"]');
-    await page.waitForSelector(".pvpdf", { timeout: 90000 });
+    await page.waitForSelector(".pdfpage canvas", { timeout: 90000 });
     await page.waitForTimeout(2500);
     await shot(page, "dark-design", "Design mode, dark", "Design mode in Split view with the computer set to dark mode.");
   } catch (e) {

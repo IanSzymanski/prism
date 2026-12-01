@@ -24,7 +24,7 @@ const defaultBrand = () => (S.brands.find(b => b.default) || {}).id || null;
 const brandName = id => (S.brands.find(b => b.id === id) || {}).name || id || "";
 const panelOpen = () => S.view === "piece" ? S.panel.piece : S.panel.library;
 const stagePill = p => `<span class="pill st-${esc(p.stage)}"><i></i>${esc(p.stageLabel)}</span>`;
-const tags = p => `${p.quick ? `<span class="tag quiet" title="Quick: made in one pass, with no proof step">Quick, no proof</span>` : ""}${p.checks && p.stage === "draft" ? `<span class="tag warn" title="Sentences the reviewer flagged for you to check">${plural(p.checks, "check")} open</span>` : ""}`;
+const tags = p => `${p.needsSignoff ? `<span class="tag warn" title="The words changed after v${p.approvedVersion} was approved">v${p.version} not approved</span>` : ""}${p.quick ? `<span class="tag quiet" title="Quick: made in one pass, with no proof step">Quick, no proof</span>` : ""}${p.checks && p.stage === "draft" ? `<span class="tag warn" title="Sentences the reviewer flagged for you to check">${plural(p.checks, "check")} open</span>` : ""}`;
 const tech = s => S.technical ? s : "";
 const finder = () => S.init.platform === "darwin" ? "Finder" : "folder";
 
@@ -194,7 +194,7 @@ function renderContent() {
   const el = $("#content");
   if (!el) return;
   if (S.view === "library") { el.innerHTML = renderLibrary(); cardsDraggable(el); }
-  else if (S.view === "piece") { el.innerHTML = S.piece ? renderPiece() : `<div class="empty"><div class="spin"></div></div>`; }
+  else if (S.view === "piece") { el.innerHTML = S.piece ? renderPiece() : `<div class="empty"><div class="spin"></div></div>`; if (S.piece) decorateWords(); }
   const t = $("#ctoggle"); if (t) t.classList.toggle("on", panelOpen());
 }
 function cardsDraggable(el) {
@@ -240,6 +240,7 @@ async function loadPiece(slug, keep) {
 // The one action that moves this piece on, and what it says about where the piece stands.
 function primary(p) {
   const checks = countChecks(p.content);
+  if (p.needsSignoff) return { act: "tab", v: "words", label: `Review and approve v${p.version}`, icon: "seal-check", note: `The words changed after v${p.approvedVersion} was approved (${plural(p.sinceApproval.length || 1, "change")}). Approve v${p.version} before you export, so the files carry signed-off words.` };
   switch (p.stage) {
     case "new": return { act: "claude-brief", label: "Start drafting", icon: "sparkle", note: `Nothing drafted yet. Prism reads the material (${plural(p.sources.length, "file")}) and writes the words for you to proof.` };
     case "draft": return { act: "tab", v: "words", label: "Review the words", icon: "note-pencil", note: checks ? `The words are waiting for your proof: ${plural(checks, "sentence")} flagged for you to check.` : "The words are waiting for your proof and approval." };
@@ -262,13 +263,13 @@ function renderPiece() {
   const tabs = [["overview", "Overview"], ["words", "Words"], ["claims", "Claims"], ["formats", "Formats", p.formats.length || ""], ["files", "Files"], ["history", "History"]];
   return `<div class="crumbs"><a data-act="back">${esc(libraryTitle())}</a>${icon("caret-right", "sm")}<span>${esc(p.title)}</span></div>
   <div class="phead"><h1>${esc(p.title)}</h1>${p.subtitle ? `<p class="sub">${esc(p.subtitle)}</p>` : ""}
-    <div class="pmeta">${stagePill(p)}${tags(p)}${p.brand || defaultBrand() ? `<span class="chip">${icon("palette", "sm")}&nbsp;${esc(brandName(p.brand || defaultBrand()))}</span>` : ""}${p.version ? (postApproval(p).length ? `<span class="chip warn" title="The approved words changed after approval">Words v${p.version} · changed since approval</span>` : `<span class="chip" title="Version of the approved words">Words v${p.version}</span>`) : ""}${p.package ? `<span class="chip">${esc(p.package)} package</span>` : ""}${p.figures === "illustrative" ? `<span class="chip">Illustrative figures</span>` : ""}${p.canvas ? `<a class="chip" data-act="external" data-href="${esc(p.canvas)}">${icon("arrow-square-out", "sm")}&nbsp;Claude Design canvas</a>` : ""}</div></div>
+    <div class="pmeta">${stagePill(p)}${tags(p)}${p.brand || defaultBrand() ? `<span class="chip">${icon("palette", "sm")}&nbsp;${esc(brandName(p.brand || defaultBrand()))}</span>` : ""}${p.version ? (p.needsSignoff ? `<button class="chip warn" data-act="tab" data-v="words" title="v${p.approvedVersion} was approved; the words changed since">Words v${p.version} · not approved yet</button>` : String(p.status).toLowerCase() === "approved" ? `<span class="chip ok" title="${esc(signedBy(p))}">${icon("seal-check", "sm")}&nbsp;Words v${p.version} approved</span>` : `<span class="chip" title="Version of the words">Words v${p.version}</span>`) : ""}${p.package ? `<span class="chip">${esc(p.package)} package</span>` : ""}${p.figures === "illustrative" ? `<span class="chip">Illustrative figures</span>` : ""}${p.canvas ? `<a class="chip" data-act="external" data-href="${esc(p.canvas)}">${icon("arrow-square-out", "sm")}&nbsp;Claude Design canvas</a>` : ""}</div></div>
   <div class="pacts"><button class="btn primary" data-act="${pr.act}" ${pr.v ? `data-v="${esc(pr.v)}"` : ""}>${icon(pr.icon)}${esc(pr.label)}</button>${secondary}
     <div class="spacer"></div>
     <button class="btn icon" data-act="pin" title="${p.pinned ? "Unpin" : "Pin to the top of the library"}" style="${p.pinned ? "color:var(--accent)" : ""}">${icon("push-pin")}</button>
     <button class="btn icon" data-act="reveal" title="Show in ${finder()}">${icon("folder-open")}</button>
     <button class="btn icon" data-act="piece-menu" title="More">${icon("dots-three")}</button></div>
-  <div class="track">${STAGES.map((s, i) => `<div class="${i < at ? "done" : i === at ? "now" : ""}" style="--h:${s.hue}">${esc(s.label)}</div>`).join("")}</div>
+  <div class="track">${STAGES.map((s, i) => p.needsSignoff && s.id === "approved" ? `<div class="redo" style="--h:var(--h2)" title="v${p.version} needs approval">Approve v${p.version}</div>` : `<div class="${i < at ? "done" : i === at ? "now" : ""}" style="--h:${s.hue}">${esc(s.label)}</div>`).join("")}</div>
   ${pr.note ? `<p class="nextline">${icon("info", "sm")}${esc(pr.note)}</p>` : ""}
   ${p.pending && p.pending.length ? `<div class="banner">${icon("warning-circle")}<span>${plural(p.pending.length, "design edit")} with a number ${p.pending.length === 1 ? "is" : "are"} waiting for Prism's number check.</span><div class="spacer"></div><button class="btn sm" data-act="pending-send">${icon("sparkle", "sm")}Send to Prism</button></div>` : ""}
   <div class="tabs">${tabs.map(([id, l, n]) => `<button class="${S.tab === id ? "on" : ""}" data-act="tab" data-v="${id}">${l}${n ? `<span class="n">${n}</span>` : ""}</button>`).join("")}</div>
@@ -286,25 +287,39 @@ function renderTab(p) {
   }
 }
 
-// Changes made to the approved words after approval (in design mode or by the assistant), from content.md's changes list.
-function postApproval(p) {
-  if (String(p.status).toLowerCase() !== "approved" || !p.content) return [];
-  const fm = /^---\n([\s\S]*?)\n---/.exec(p.content.replace(/\r\n/g, "\n"));
-  const block = fm ? (/^changes:\s*\n((?:\s+-.*\n?)*)/m.exec(fm[1] + "\n") || [, ""])[1] : "";
-  return block.split("\n").map(l => l.replace(/^\s+-\s*/, "").replace(/^["']|["']$/g, "").replace(/\\"/g, '"').trim()).filter(Boolean)
-    .filter(t => /·\s*(design|canvas|chat|fixed)/.test(t)).map(t => { const m = /^v(\d+)\s*·\s*(\w+):\s*(.*)$/.exec(t) || []; return { v: +m[1], how: m[2], text: m[3] || t }; });
+// Who signed off the current approved words, and when.
+const when = t => {
+  const d = new Date(t);
+  if (!t || isNaN(d)) return "";
+  const today = new Date(), y = new Date(Date.now() - 864e5), hm = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const same = (a, b) => a.toDateString() === b.toDateString();
+  return same(d, today) ? `Today, ${hm}` : same(d, y) ? `Yesterday, ${hm}` : `${d.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(d.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}) })}, ${hm}`;
+};
+const signedBy = p => { const a = p.lastApproval; return a ? `Approved v${a.version} by ${a.by || "You"}${a.via ? ` through ${a.via}` : ""}${a.baseline ? "" : `, ${when(a.at)}`}` : `Approved v${p.version}`; };
+// A change since approval, said plainly: where it was made and what the words say now.
+function sinceLine(c) {
+  const fmt = /\(in the ([\w-]+)\)$/.exec(c.text);
+  const now = /(?:^|to |added |reads )"([^"]+)"\s*(?:\(|$)/.exec(c.text);
+  const where = c.how === "design" || c.how === "canvas" ? `${fmt ? fmt[1].replace(/-/g, " ").replace(/^./, x => x.toUpperCase()) + ", " : ""}design mode` : c.how === "chat" ? "Assistant" : c.how === "edit" ? "Words tab" : c.how === "fixed" ? "Fix" : "Change";
+  return { v: c.v, where, text: now ? `now reads “${now[1]}”` : c.text.replace(/\s*\(in the [\w-]+\)$/, "") };
 }
 function wordsTab(p) {
   if (!p.content) return `<div class="empty">${icon("note")}<h2>No words yet</h2><p>Prism writes them from the material, for you to proof here.</p></div>`;
   const checks = countChecks(p.content), approved = String(p.status).toLowerCase() === "approved";
-  const since = postApproval(p);
+  const since = (p.sinceApproval || []).map(sinceLine);
   let html = md(p.content, { slug: p.slug, editable: true });
-  for (const c of since) { const q = /"([^"]{8,})"\s*(?:\(|$)/.exec(c.text) || /to "([^"]{8,})"/.exec(c.text); if (q) { const e = esc(q[1].trim()); if (html.includes(e)) html = html.replace(e, `<mark class="changed" title="Changed after approval">${e}</mark>`); } }
-  return `${since.length ? `<div class="sincebox">${icon("info")}<div><b>Changed since approval · now v${p.version}</b>${since.slice(-5).map(c => { const w = /\(in the ([\w-]+)\)$/.exec(c.text), now = /(?:^|to |added )"([^"]+)"\s*(?:\(|$)/.exec(c.text); return `<span>${esc(w ? w[1].replace(/-/g, " ").replace(/^./, x => x.toUpperCase()) + ", in design mode" : c.how === "chat" ? "Assistant" : "Edited")}: ${now ? `now reads “${esc(now[1])}”` : esc(c.text)}</span>`; }).join("")}<div class="row"><button class="btn sm" data-act="say" data-v="Proofread the changes made to the approved words since approval and flag anything that needs a check.">${icon("sparkle", "sm")}Ask Prism to proof the changes</button></div></div></div>` : ""}
-    <div class="row" style="margin-bottom:12px"><span class="small muted">Hover a paragraph and click the pencil to edit it.</span><div class="spacer"></div><button class="btn sm" data-act="say" data-v="Share the words for review in a Claude Doc so others can comment." title="Prism makes a shared doc people can comment on">${icon("chat-text", "sm")}Share for review…</button><button class="btn sm" data-act="open-file" data-rel="content.md">${icon("arrow-square-out", "sm")}Open in editor</button></div>
+  for (const c of p.sinceApproval || []) { const q = /"([^"]{8,})"\s*(?:\(|$)/.exec(c.text); if (q) { const e = esc(q[1].trim()); if (html.includes(e)) html = html.replace(e, `<mark class="changed" title="Changed after v${p.approvedVersion} was approved">${e}</mark>`); } }
+  const box = p.needsSignoff ? `<div class="sincebox">${icon("warning-circle")}<div><b>v${p.version} isn't approved yet</b><span class="small muted">${esc(signedBy(p))}. Since then:</span>
+      <ul class="since">${since.slice(-6).map(c => `<li><em>v${c.v} · ${esc(c.where)}</em>${esc(c.text)}</li>`).join("")}</ul>
+      <div class="row"><button class="btn sm primary" data-act="signoff" ${checks ? "disabled title=\"Resolve the open checks first\"" : ""}>${icon("seal-check", "sm")}Approve v${p.version}</button><button class="btn sm" data-act="compare-approved">${icon("git-diff", "sm")}Compare with v${p.approvedVersion}</button><button class="btn sm" data-act="say" data-v="Proofread the changes made to the approved words since v${p.approvedVersion} was approved and flag anything that needs a check.">${icon("sparkle", "sm")}Ask Prism to proof the changes</button></div></div></div>` : "";
+  const bar = p.needsSignoff
+    ? `${icon("warning-circle")}<span><b>v${p.version} needs approval.</b> ${esc(signedBy(p))}; exports carry v${p.version} until it's approved.</span><div class="spacer"></div><button class="btn primary" data-act="signoff" ${checks ? "disabled" : ""}>${icon("seal-check")}Approve v${p.version}</button>`
+    : approved ? `${icon("seal-check")}<span><b>${esc(signedBy(p))}.</b> A later change makes a new version for you to approve.</span>`
+    : `${icon(checks ? "warning-circle" : "check-circle")}<span>${checks ? `<b>${plural(checks, "check")} open.</b> Keep, cut or fix each flagged sentence, then approve.` : "<b>No checks open.</b> Approve the words to start laying them out."}</span><div class="spacer"></div><button class="btn primary" data-act="approve" ${checks ? "disabled" : ""}>${icon("seal-check")}Approve the words</button>`;
+  return `${box}
+    <div class="row wordsbar"><span class="small muted">Hover a paragraph to edit it or leave a comment.</span><div class="spacer"></div>${checks ? `<div class="checknav"><span class="small"><b id="ck-at">1</b> of ${checks} checks</span><button class="btn sm icon" data-act="check-prev" title="Previous check (Shift+F8)">${icon("caret-up", "sm")}</button><button class="btn sm icon" data-act="check-next" title="Next check (F8)">${icon("caret-down", "sm")}</button></div>` : ""}<button class="btn sm" data-act="say" data-v="Share the words for review in a Claude Doc so others can comment." title="Prism makes a shared doc people can comment on">${icon("chat-text", "sm")}Share for review…</button><button class="btn sm" data-act="open-file" data-rel="content.md">${icon("arrow-square-out", "sm")}Open in editor</button></div>
     <article class="doc words">${html}</article>
-    <div class="approvebar">${approved ? `${icon("seal-check")}<span><b>Approved</b> · words v${p.version}${since.length ? `, ${plural(since.length, "change")} since` : ""}. Any change goes back through Prism to every format.</span>`
-      : `${icon(checks ? "warning-circle" : "check-circle")}<span>${checks ? `<b>${plural(checks, "check")} open.</b> Keep, cut or fix each flagged sentence, then approve.` : "<b>No checks open.</b> Approve the words to start laying them out."}</span><div class="spacer"></div><button class="btn primary" data-act="approve" ${checks ? "disabled" : ""}>${icon("seal-check")}Approve the words</button>`}</div>`;
+    <div class="approvebar${p.needsSignoff ? " warn" : ""}">${bar}</div>`;
 }
 
 function fmtThumb(p, f) {
@@ -334,7 +349,8 @@ function overviewTab(p) {
   return `<div class="two">
     <div style="display:grid;gap:14px;align-content:start"><div class="row"><h3>Formats</h3><div class="spacer"></div>${p.formats.length ? `<button class="btn sm ghost" data-act="tab" data-v="formats">All formats</button>` : ""}</div>${formatsTab(p, false)}</div>
     <div style="display:grid;gap:14px;align-content:start">
-      ${p.content ? `<div class="box"><div class="row"><h3 style="margin:0">Words</h3><div class="spacer"></div><button class="btn sm" data-act="tab" data-v="words">Read</button></div><p class="small muted" style="margin-top:6px">${String(p.status).toLowerCase() === "approved" ? `Approved · v${p.version}` : "In proof"}${countChecks(p.content) ? ` · ${plural(countChecks(p.content), "check")} open` : ""}${p.exportsWanted.length ? ` · asked for ${esc(p.exportsWanted.join(", "))}` : ""}</p></div>` : ""}
+      ${p.content ? `<div class="box"><div class="row"><h3 style="margin:0">Words</h3><div class="spacer"></div><button class="btn sm" data-act="tab" data-v="words">Read</button></div><p class="small ${p.needsSignoff ? "warntext" : "muted"}" style="margin-top:6px">${p.needsSignoff ? `v${p.version} not approved yet (v${p.approvedVersion} was)` : String(p.status).toLowerCase() === "approved" ? `Approved · v${p.version}` : "In proof"}${countChecks(p.content) ? ` · ${plural(countChecks(p.content), "check")} open` : ""}${p.exportsWanted.length ? ` · asked for ${esc(p.exportsWanted.join(", "))}` : ""}</p></div>` : ""}
+      ${openComments(p).length ? `<div class="box"><div class="row"><h3 style="margin:0">Comments</h3><span class="tag">${openComments(p).length} open</span></div><div class="ocom" style="margin-top:10px">${openComments(p).slice(0, 4).map(c => `<button data-act="goto-comment" data-v="${esc(c.id)}"><span class="av">${esc(initials(c.author))}</span><span><b>${esc(c.author || "You")}</b> <em>· ${esc(c.target.kind === "layout" ? `${fmtLabelOf(c.target.format)}, ${c.target.label || "a block"}` : "the words")} · ${esc(when(c.at))}</em><span class="t">${esc(c.text)}</span></span></button>`).join("")}</div></div>` : ""}
       <div class="box dropzone" data-drop-material="1"><div class="row"><h3 style="margin:0">Material</h3><div class="spacer"></div><button class="btn sm" data-act="add-material">${icon("upload-simple", "sm")}Add</button></div><p class="small muted" style="margin:6px 0 10px">What Prism drafts from, kept exactly as you gave it. Drop files here.</p><div class="files">${material}</div></div>
       ${p.history && p.history.length ? `<div class="box"><div class="row"><h3 style="margin:0">Recent changes</h3><div class="spacer"></div><button class="btn sm ghost" data-act="tab" data-v="history">History</button></div><div class="hlist small">${p.history.slice(0, 3).map(h => { const l = verLabel(h); return `<div><span>${esc(l.who)}: ${esc(l.what)}</span><em>${ago(Date.parse(h.at))}</em></div>`; }).join("")}</div></div>` : ""}
     </div></div>`;
@@ -347,31 +363,169 @@ function filesTab(p) {
   return `<div class="row" style="margin-bottom:12px"><button class="btn sm" data-act="add-material">${icon("upload-simple", "sm")}Add material</button><button class="btn sm" data-act="reveal">${icon("folder-open", "sm")}Show in ${finder()}</button><span class="small muted">Click a file to open it. Drop files here to add them to the material.</span></div><div class="files dropzone" data-drop-material="1">${rows}</div>`;
 }
 
+// A kept version said in the past tense: what happened next, who did it.
+const PAST = { changing: "Changed", switching: "Switched", replacing: "Replaced", editing: "Edited", moving: "Moved", deleting: "Deleted", cutting: "Cut", keeping: "Kept", adding: "Added", removing: "Removed", setting: "Set", going: "Went", applying: "Applied", making: "Made", retyping: "Retyped" };
 function verLabel(h) {
-  const t = h.label.replace(/^Before:?\s*/i, "").replace(/\.$/, "");
-  return h.kind === "claude" ? { who: "Assistant", what: `“${t}”`, icon: "sparkle" } : h.kind === "design" ? { who: "Design mode", what: t.replace(/^(changing|switching|replacing|design edits to)/i, m => m.charAt(0).toUpperCase() + m.slice(1)), icon: "layout" } : h.kind === "words" ? { who: "Words", what: t.charAt(0).toUpperCase() + t.slice(1), icon: "note-pencil" } : h.kind === "restore" ? { who: "History", what: "Went back to an earlier version", icon: "clock-counter-clockwise" } : { who: "Studio", what: t, icon: "circle" };
+  let t = h.label.replace(/^Before:?\s*/i, "").replace(/\.$/, "");
+  t = t.replace(/^(\w+ing)\b/i, w => PAST[w.toLowerCase()] || w);
+  t = t.charAt(0).toUpperCase() + t.slice(1);
+  if (h.kind === "claude") return { who: "Assistant", what: `Asked: “${t}”`, icon: "sparkle" };
+  if (h.kind === "design") return { who: "You, in design mode", what: t, icon: "layout" };
+  if (h.kind === "words") return { who: "You, in the words", what: t.replace(/^(Cut|Kept) flagged sentence \d+/, "$1 a flagged sentence"), icon: "note-pencil" };
+  if (h.kind === "restore") return { who: "You", what: "Went back to an earlier version", icon: "clock-counter-clockwise" };
+  if (h.kind === "named") return { who: "You", what: t, icon: "tag", named: true };
+  return { who: "Studio", what: t, icon: "circle" };
 }
+// Prism's own notes in log.md (Studio's lines are already in the timeline).
 function logEntries(log) {
   const out = [];
   let date = "";
   for (const line of String(log || "").split("\n")) {
-    const d = /^##\s+(\d{4}-\d{2}-\d{2})/.exec(line) || /^-\s+(\d{4}-\d{2}-\d{2})\s+·/.exec(line);
+    const d = /^##\s+(\d{4}-\d{2}-\d{2})/.exec(line) || /^-\s+(\d{4}-\d{2}-\d{2})(?:\s+\d\d:\d\d)?\s+·/.exec(line);
     if (d) date = d[1];
-    const m = /^-\s+(?:\d{4}-\d{2}-\d{2}\s+·\s+)?(.*)$/.exec(line);
-    if (!m || /^#/.test(line)) continue;
+    const m = /^-\s+(?:\d{4}-\d{2}-\d{2}(?:\s+\d\d:\d\d)?\s+·\s+)?(.*)$/.exec(line);
+    if (!m || /^#/.test(line) || /^Studio:/.test(m[1])) continue;
     let text = m[1].replace(/`/g, "").replace(/\b(source|formats|out|images)\/([\w.-]+)/g, (x, dir, f) => dir === "formats" ? f.replace(/\.md$/, "") : f).replace(/\bcontent\.md\b/g, "the words").replace(/\bclaims\.md\b/g, "the claims").replace(/\b([\w-]+)\.md\b/g, "$1");
-    if (!text.trim()) continue;
-    text = text.replace(/^Studio:\s*/, "").replace(/(?:[A-Za-z]:)?[\\/](?:[^\s"\\/]+[\\/])+([^\s"\\/]+)/g, "$1");
-    out.push({ date, text: text.charAt(0).toUpperCase() + text.slice(1), who: /^Studio:/.test(m[1]) ? "You" : "Prism" });
+    text = text.replace(/(?:[A-Za-z]:)?[\\/](?:[^\s"\\/]+[\\/])+([^\s"\\/]+)/g, "$1").trim();
+    if (!text) continue;
+    out.push({ date, text: text.charAt(0).toUpperCase() + text.slice(1) });
   }
   return out.reverse();
 }
+const dayOf = d => { const t = new Date(d + "T12:00:00"), today = new Date(); return t.toDateString() === today.toDateString() ? "Today" : t.toLocaleDateString(undefined, { month: "short", day: "numeric" }); };
+// Everything that happened to the piece, newest first: kept versions, approvals and exports.
+function timeline(p) {
+  const items = [];
+  for (const h of p.history || []) { const l = verLabel(h); items.push({ at: h.at, kind: l.named ? "named" : "version", icon: l.icon, what: l.what, who: l.who, v: h.version, id: h.id }); }
+  for (const a of p.approvals || []) if (!a.baseline) items.push({ at: a.at, kind: "approval", icon: "seal-check", what: `Approved the words, v${a.version}`, who: a.via ? `${a.by || "You"}, through ${a.via}` : a.by || "You", v: a.version });
+  const ex = (p.state && p.state.exports) || {};
+  for (const [name, r] of Object.entries(ex)) if (r && r.at) items.push({ at: r.at, kind: "export", icon: "export", what: `Exported the ${fmtLabelOf(name)}`, who: "You", v: r.content_version });
+  return items.filter(i => i.at).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
 function historyTab(p) {
-  const hs = p.history || [];
-  const log = logEntries(p.log);
-  return `<div class="two"><div style="display:grid;gap:10px;align-content:start"><h3>Versions</h3><p class="small muted">A version is kept before every change. Going back keeps a copy of what it replaces, so nothing is lost.</p>
-    ${hs.length ? `<div class="vlist">${hs.map((h, i) => { const l = verLabel(h); return `<div class="ver"><span class="vic">${icon(l.icon, "sm")}</span><div class="vt"><b>${esc(l.what)}</b><span class="small muted">${esc(l.who)} · <time title="${esc(new Date(h.at).toLocaleString())}">${ago(Date.parse(h.at))}</time></span></div><button class="btn sm" data-act="restore" data-v="${esc(h.id)}" title="Put the piece back as it was before this change">${icon("arrow-counter-clockwise", "sm")}Restore</button></div>`; }).join("")}</div>` : `<p class="small muted">No versions yet.</p>`}</div>
-    <div style="display:grid;gap:10px;align-content:start"><h3>Activity</h3>${log.length ? `<div class="tline">${log.slice(0, 40).map(e => `<div class="te"><i></i><div><span>${esc(e.text)}</span><em>${esc(e.who)}${e.date ? ` · ${esc(new Date(e.date + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" }))}` : ""}</em></div></div>`).join("")}</div>` : `<p class="small muted">Nothing yet.</p>`}</div></div>`;
+  const items = timeline(p), notes = logEntries(p.log);
+  return `<div class="hist"><div style="display:grid;gap:12px;align-content:start">
+      <div class="row"><h3>Version history</h3><div class="spacer"></div><button class="btn sm" data-act="name-version">${icon("tag", "sm")}Name this version…</button></div>
+      <p class="small muted">Studio keeps a version before every change, and records every approval and export. Restoring keeps a copy of what it replaces.</p>
+      ${items.length ? `<div class="vlist">${items.map(i => `<div class="ver k-${i.kind}"><span class="vic">${icon(i.icon, "sm")}</span><div class="vt"><b title="${esc(i.what)}">${esc(i.what)}</b><span class="small muted">${esc(i.who)} · <time title="${esc(new Date(i.at).toLocaleString())}">${esc(when(i.at))}</time></span></div>${i.v ? `<span class="vno" title="Words version">v${i.v}</span>` : "<span></span>"}<div class="vacts">${i.id ? `<button class="btn sm ghost" data-act="compare" data-v="${esc(i.id)}" title="Compare the words then with now">${icon("git-diff", "sm")}Compare</button><button class="btn sm ghost" data-act="restore" data-v="${esc(i.id)}" title="Put the piece back as it was before this change">${icon("arrow-counter-clockwise", "sm")}Restore</button>` : ""}</div></div>`).join("")}</div>` : `<p class="small muted">No versions yet.</p>`}</div>
+    <div style="display:grid;gap:10px;align-content:start"><h3>Notes from Prism</h3><p class="small muted">What Prism recorded as it drafted and produced the piece.</p>${notes.length ? `<div class="tline">${notes.slice(0, 40).map(e => `<div class="te"><i></i><div><span>${esc(e.text)}</span><em>${e.date ? esc(dayOf(e.date)) : ""}</em></div></div>`).join("")}</div>` : `<p class="small muted">Nothing yet.</p>`}</div></div>`;
+}
+
+// ---- comparing versions of the words -------------------------------------------------------------------------------------
+const tokens = t => String(t).match(/\s+|[^\s]+/g) || [];
+function lcs(a, b, eq = (x, y) => x === y) {
+  const n = a.length, m = b.length, dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = eq(a[i], b[j]) ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const out = [];
+  let i = 0, j = 0;
+  while (i < n && j < m) { if (eq(a[i], b[j])) { out.push(["=", a[i], b[j]]); i++; j++; } else if (dp[i + 1][j] >= dp[i][j + 1]) out.push(["-", a[i++]]); else out.push(["+", b[j++]]); }
+  while (i < n) out.push(["-", a[i++]]);
+  while (j < m) out.push(["+", b[j++]]);
+  return out;
+}
+function wordDiff(a, b) {
+  return lcs(tokens(a), tokens(b)).map(([k, x]) => k === "=" ? esc(x) : k === "-" ? `<del>${esc(x)}</del>` : `<ins>${esc(x)}</ins>`).join("").replace(/<\/del>(\s*)<del>/g, "$1").replace(/<\/ins>(\s*)<ins>/g, "$1");
+}
+// The words as paragraphs a person reads: the headline and subtitle, then each block, without Markdown or comments.
+function readable(md) {
+  const src = String(md || "").replace(/\r\n/g, "\n"), fm = /^---\n([\s\S]*?)\n---[ \t]*\n?/.exec(src);
+  const get = k => fm ? ((new RegExp(`^${k}:\\s*(.*)$`, "m").exec(fm[1]) || [])[1] || "").replace(/^["']|["']$/g, "") : "";
+  const body = fm ? src.slice(fm[0].length) : src;
+  const clean = t => t.replace(/<!--[\s\S]*?-->/g, "").replace(/^#{1,6}\s+/gm, "").replace(/^\s*([-*]|\d+\.)\s+/gm, "• ").replace(/^>\s?/gm, "").replace(/[*_`]/g, "").replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^:::.*$/gm, "").replace(/\{[^}]*\}/g, "").replace(/[ \t]+/g, " ").trim();
+  return [get("title") && "Headline: " + clean(get("title")), get("subtitle") && "Subtitle: " + clean(get("subtitle")), ...body.split(/\n\s*\n/).map(clean)].filter(Boolean);
+}
+async function compareDialog(id, title) {
+  const r = await call("history:read", S.slug, id, "content.md");
+  if (!r || r.text == null) { toast("That version has no words to compare."); return; }
+  const a = readable(r.text), b = readable(r.now);
+  const ops = lcs(a, b);
+  const rows = [];
+  for (let i = 0; i < ops.length; i++) {
+    const [k, x] = ops[i];
+    if (k === "-" && ops[i + 1] && ops[i + 1][0] === "+") { rows.push(`<p class="dchg">${wordDiff(x, ops[i + 1][1])}</p>`); i++; }
+    else if (k === "-") rows.push(`<p class="ddel"><del>${esc(x)}</del></p>`);
+    else if (k === "+") rows.push(`<p class="dins"><ins>${esc(x)}</ins></p>`);
+    else rows.push(`<p class="dsame">${esc(x)}</p>`);
+  }
+  const changed = ops.filter(o => o[0] !== "=").length;
+  const { root } = modal(`<div class="dhead"><h2>${esc(title || "Compare versions")}</h2><button class="btn ghost icon" data-close title="Close">${icon("x")}</button></div>
+    <div class="dbody"><div class="row"><span class="chip">v${r.version || "?"} · ${esc(when(r.at))}</span>${icon("arrow-right", "sm")}<span class="chip">Now · v${S.piece.version}</span><div class="spacer"></div><label class="toggle small"><input type="checkbox" id="cmp-only" checked> Only changes</label></div>
+      ${changed ? `<div class="diff only">${rows.join("")}</div>` : `<p class="muted" style="margin-top:12px">The words are the same.</p>`}</div>`, { wide: true });
+  const cb = $("#cmp-only", root);
+  if (cb) cb.addEventListener("change", () => $(".diff", root).classList.toggle("only", cb.checked));
+}
+
+// ---- comments -----------------------------------------------------------------------------------------------------------------
+const initials = n => (String(n || "You").trim().split(/\s+/).map(w => w[0]).join("").slice(0, 2) || "Y").toUpperCase();
+const anchorOf = t => String(t || "").replace(/\s+/g, " ").trim().slice(0, 120);
+const sameAnchor = (a, b) => { const x = anchorOf(a).slice(0, 60), y = anchorOf(b).slice(0, 60); return !!x && !!y && (x === y || x.startsWith(y) || y.startsWith(x)); };
+function threadsHtml(list) {
+  return list.map(c => `<div class="cthread${c.resolved ? " resolved" : ""}" data-cid="${esc(c.id)}">
+    ${[c, ...(c.replies || [])].map(m => `<div class="cmsg"><span class="av">${esc(initials(m.author))}</span><div><div class="cm-h"><b>${esc(m.author || "You")}</b><em>${esc(when(m.at))}</em></div><p>${esc(m.text)}</p></div></div>`).join("")}
+    ${c.resolved ? `<div class="cres">${icon("check-circle", "sm")}Resolved by ${esc(c.resolvedBy || "You")}</div>` : ""}
+    <div class="cacts"><button class="btn sm ghost" data-cm="reply">${icon("arrow-bend-up-left", "sm")}Reply</button><button class="btn sm ghost" data-cm="resolve">${icon(c.resolved ? "arrow-counter-clockwise" : "check", "sm")}${c.resolved ? "Reopen" : "Resolve"}</button>${c.resolved ? "" : `<button class="btn sm ghost" data-cm="ask" title="Send this comment to the assistant to make the change">${icon("sparkle", "sm")}Ask Prism</button>`}</div></div>`).join("");
+}
+const composerHtml = (ph, reply) => `<div class="ccomp"${reply ? ` data-reply="${esc(reply)}"` : ""}><span class="av">${esc(initials(S.init.settings.name))}</span><div><textarea rows="2" placeholder="${esc(ph)}"></textarea><div class="row"><span class="small muted">${S.init.platform === "darwin" ? "⌘" : "Ctrl+"}Enter to post</span><div class="spacer"></div><button class="btn sm" data-cm="cancel">Cancel</button><button class="btn sm primary" data-cm="post">${reply ? "Reply" : "Comment"}</button></div></div></div>`;
+const commentsOn = (p, kind, test) => (p.comments || []).filter(c => c.target.kind === kind && test(c.target));
+const openComments = p => (p.comments || []).filter(c => !c.resolved);
+// Threads under the paragraphs of the Words tab, found again by the text they were left on.
+function decorateWords() {
+  const p = S.piece;
+  if (!p || S.tab !== "words") return;
+  $$(".doc.words .para").forEach(el => {
+    const c = el.cloneNode(true); c.querySelectorAll("button").forEach(b => b.remove());
+    const anchor = anchorOf(c.textContent);
+    const list = commentsOn(p, "words", t => sameAnchor(t.anchor, anchor)).filter(x => !x.resolved || S.showResolved);
+    const slot = document.createElement("div");
+    slot.className = "cslot";
+    slot.dataset.ctarget = JSON.stringify({ kind: "words", anchor });
+    slot.innerHTML = threadsHtml(list);
+    el.after(slot);
+    if (list.some(x => !x.resolved)) el.classList.add("has-com");
+  });
+}
+async function afterComment() {
+  if (!S.slug) return;
+  const list = await call("comments:list", S.slug);
+  if (S.piece) S.piece.comments = list;
+  if (S.design && S.design.onComments) S.design.onComments(list);
+  else if (S.view === "piece") { const c = $("#content"), y = c ? c.scrollTop : 0; renderContent(); if (c) c.scrollTop = y; }
+}
+async function commentAction(b) {
+  const th = b.closest("[data-cid]"), id = th && th.dataset.cid, comp = b.closest(".ccomp");
+  const host = b.closest("[data-ctarget]") || (b.closest(".para") && b.closest(".para").nextElementSibling);
+  switch (b.dataset.cm) {
+    case "new": {
+      if (!host) return;
+      $$(".ccomp", host).forEach(x => x.remove());
+      host.insertAdjacentHTML("beforeend", composerHtml("Add a comment for the team…"));
+      const ta = $(".ccomp textarea", host); ta.focus();
+      ta.addEventListener("keydown", e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $(".ccomp [data-cm=post]", host).click(); } if (e.key === "Escape") $(".ccomp", host).remove(); });
+      return;
+    }
+    case "reply": {
+      $$(".ccomp", th).forEach(x => x.remove());
+      th.insertAdjacentHTML("beforeend", composerHtml("Reply…", id));
+      $(".ccomp textarea", th).focus();
+      return;
+    }
+    case "cancel": comp.remove(); return;
+    case "post": {
+      const text = $("textarea", comp).value;
+      if (comp.dataset.reply) await call("comments:reply", S.slug, comp.dataset.reply, text);
+      else await call("comments:add", S.slug, JSON.parse(host.dataset.ctarget), text);
+      return afterComment();
+    }
+    case "resolve": await call("comments:resolve", S.slug, id, !th.classList.contains("resolved")); return afterComment();
+    case "ask": {
+      const c = (S.piece.comments || []).find(x => x.id === id);
+      if (!c) return;
+      const where = c.target.kind === "layout" ? `the ${fmtLabelOf(c.target.format)} (the block “${c.target.label || c.target.anchor}”)` : `the words (the paragraph starting “${c.target.anchor.slice(0, 80)}”)`;
+      await call("comments:reply", S.slug, id, "Sent to the assistant.");
+      say(`${c.author || "A teammate"} left a comment on ${where}: “${c.text}”${(c.replies || []).length ? ` Replies: ${c.replies.map(r => `${r.author}: ${r.text}`).join(" / ")}` : ""}. Make the change if it's right, and say what you changed.`);
+      return afterComment();
+    }
+  }
 }
 
 const fmtLabelOf = n => { const f = S.piece && S.piece.formats.find(x => x.name === n); return f ? f.label.toLowerCase() : n.replace(/-/g, " "); };
@@ -861,6 +1015,23 @@ async function act(name, el = {}, e) {
       case "claude-brief": { const pr = await call("piece:brief", S.slug); say(pr || "Draft this piece from its material."); break; }
       case "claude-stop": await call("claude:stop", S.view === "piece" ? S.slug : null); break;
       case "undo-turn": await call("claude:undo", S.slug, d.v); toast("Put back as it was before that message"); loadPiece(S.slug, true); break;
+      case "goto-comment": {
+        const c = (S.piece.comments || []).find(x => x.id === d.v); if (!c) break;
+        if (c.target.kind === "layout") { clearToasts(); S.design = await openDesign(designCtx(), S.slug, c.target.format || null, { comment: c.id }); break; }
+        S.tab = "words"; renderContent();
+        const t = $(`[data-cid="${CSS.escape(c.id)}"]`); if (t) { t.scrollIntoView({ block: "center" }); t.classList.add("flash"); }
+        break;
+      }
+      case "signoff": { const r = await call("words:approve", S.slug); toast(`Approved v${r.version}. Exports now carry signed-off words.`); loadPiece(S.slug, true); break; }
+      case "compare": { const h = (S.piece.history || []).find(x => x.id === d.v); compareDialog(d.v, h ? `Words at v${h.version || "?"} compared with now` : "Compare versions"); break; }
+      case "compare-approved": { const h = (S.piece.history || []).find(x => x.version === S.piece.approvedVersion); if (h) compareDialog(h.id, `Approved v${S.piece.approvedVersion} compared with now (v${S.piece.version})`); else toast("Studio has no copy of the approved version to compare with."); break; }
+      case "name-version": { const n = await textPrompt("Name this version", "A name to find it by in History, like “Sent to Dana for review”", ""); if (n) { await call("history:name", S.slug, n); toast("Version named"); loadPiece(S.slug, true); } break; }
+      case "check-next": case "check-prev": {
+        const flags = $$(".doc.words mark.flagged"); if (!flags.length) break;
+        S.checkAt = ((S.checkAt == null ? -1 : S.checkAt) + (name === "check-next" ? 1 : -1) + flags.length) % flags.length;
+        const m = flags[S.checkAt]; m.scrollIntoView({ block: "center", behavior: "smooth" }); flags.forEach(f => f.classList.toggle("cur", f === m));
+        const at = $("#ck-at"); if (at) at.textContent = S.checkAt + 1; break;
+      }
       case "restore": await call("history:restore", S.slug, d.v); toast("Went back to that version. The version it replaced is kept too."); loadPiece(S.slug, true); break;
       case "pending-send": { const list = S.piece.pending || []; say(`Design-mode edits in Prism Studio that change numbers, for the number check and the approved words:\n${list.map(p => `- ${p.format} ${p.block}: "${p.was}" → "${p.now}"`).join("\n")}`); await call("board:pendingClear", S.slug); break; }
       case "flag-keep": case "flag-cut": await call("words:flag", S.slug, +d.n, name === "flag-cut" ? "cut" : "keep"); toast(name === "flag-cut" ? "Cut the flagged sentence" : "Kept the sentence; the flag is cleared"); loadPiece(S.slug, true); break;
@@ -900,6 +1071,8 @@ function designCtx() {
 // ---- events ---------------------------------------------------------------------------------------------------------------
 function events() {
   document.addEventListener("click", e => {
+    const cm = e.target.closest("[data-cm]");
+    if (cm) { e.preventDefault(); e.stopPropagation(); commentAction(cm).catch(err => toast(err.message, "error")); return; }
     const tc = e.target.closest("[data-task-close]");
     if (tc) { S.tasks.delete(+tc.dataset.taskClose); renderTasks(); return; }
     const tr = e.target.closest("[data-task-reveal]");
@@ -914,6 +1087,7 @@ function events() {
     if (mod && e.key.toLowerCase() === "k" && !S.design) { e.preventDefault(); act("search"); }
     if (mod && e.key.toLowerCase() === "j" && !S.design && S.ws) { e.preventDefault(); act("toggle-claude"); }
     if (mod && e.key.toLowerCase() === "e" && !S.design && S.view === "piece") { e.preventDefault(); act("export"); }
+    if (e.key === "F8" && !S.design && S.view === "piece" && S.tab === "words") { e.preventDefault(); act(e.shiftKey ? "check-prev" : "check-next"); }
   });
   // A picture that isn't there shows as a labelled box or the format's icon, never a broken image.
   document.addEventListener("error", e => {
@@ -935,6 +1109,7 @@ function events() {
   on("focus", () => refreshSoon(null));
   on("task", taskEvent);
   on("toast", t => toast(t.text, t.kind));
+  on("comments", ({ slug }) => { if (slug === S.slug) afterComment().catch(() => {}); });
   on("preview", ev => { if (S.design && S.design.onPreview) S.design.onPreview(ev); });
   on("claude", ev => {
     const key = ev.slug || "";

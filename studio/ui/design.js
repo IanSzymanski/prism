@@ -5,6 +5,7 @@
 // wording into the approved words and every format that carries it, and the preview rebuilds. Undo steps back through
 // each save, and Checks flags layout problems the way a preflight does.
 import { pfile } from "./util.js";
+import { openPdf, paginate, renderPages, locate, rectOf } from "./pdfview.js";
 
 const EDIT_CSS = `
 [data-wire-root]{margin:0 auto}
@@ -22,9 +23,12 @@ const EDIT_CSS = `
 [data-studio-has-photo]>span{display:none}
 [data-studio-imgsel]{outline:2px solid #c47512 !important;outline-offset:3px}
 [data-studio-flag]{box-shadow:0 0 0 2px #c47512 !important}
+[data-studio-break]{position:relative}
+[data-studio-break]::before{content:"Page " attr(data-studio-break) " starts here";position:absolute;left:-36px;right:-36px;top:-15px;border-top:2px dashed #d08a1e;padding-top:3px;font:600 9.5px/1 system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#a0610a;text-align:right;pointer-events:none;z-index:4}
+[data-studio-split]{box-shadow:inset 0 -3px 0 rgba(208,138,30,.55)}
 `;
 const TEXT_SEL = "p,li,td,th,.wh,.wx,.wmeta-t,.wmeta-e,.wmeta-s,[data-url],.wbtn,figcaption,blockquote";
-const STUDIO_ATTRS = ["data-studio-kind", "data-studio-sel", "data-studio-sec", "data-studio-drop", "data-studio-dragging", "data-studio-has-photo", "data-studio-imgsel", "data-studio-chart", "data-studio-qr", "data-studio-flag", "contenteditable", "draggable", "spellcheck"];
+const STUDIO_ATTRS = ["data-studio-break", "data-studio-split", "data-studio-kind", "data-studio-sel", "data-studio-sec", "data-studio-drop", "data-studio-dragging", "data-studio-has-photo", "data-studio-imgsel", "data-studio-chart", "data-studio-qr", "data-studio-flag", "contenteditable", "draggable", "spellcheck"];
 const PAGE = { sheet: "Letter · 8.5 × 11 in", brochure: "Letter trifold · 11 × 8.5 in, two sides", "5x7": "Card · 5 × 7 in", deck: "Slides · 16:9", carousel: "Carousel panels", social: "Social posts", stories: "Stories · 9:16", story: "Stories · 9:16", email: "Email header images", "html-email": "Email · 600 px wide", blog: "Blog post", web: "Website page", illustration: "Website illustration" };
 const LAYOUT_ART = {
   standard: '<rect x="4" y="4" width="40" height="9" rx="1.5"/><rect x="4" y="17" width="40" height="3" rx="1"/><rect x="4" y="23" width="34" height="3" rx="1"/><rect x="4" y="29" width="38" height="3" rx="1"/><rect x="4" y="35" width="28" height="3" rx="1"/>',
@@ -248,6 +252,7 @@ export async function openDesign(ctx, slug, wanted) {
     D.sel = el || null; D.imgSel = null;
     if (el) { el.setAttribute("data-studio-sel", ""); if (isHeading(el)) sectionOf(el).slice(1).forEach(b => b.setAttribute("data-studio-sec", "")); }
     panels();
+    pointAt(el);
   }
   function stopEditing() {
     const ed = D.doc && D.doc.querySelector("[contenteditable=true]");
@@ -461,14 +466,80 @@ export async function openDesign(ctx, slug, wanted) {
     if (info && !info.fresh && !info.building) build = true;
     if (build && info && fmtOf(D.name).kind !== "deck") call("preview:build", slug, D.name);
     renderPreview();
+    if (D.mode === "edit") ensurePdf().then(() => design());
   }
   D.onPreview = ev => {
     if (ev.slug !== slug || ev.name !== D.name) return;
     if (ev.state === "building") { D.preview = { ...(D.preview || {}), building: true }; renderPreview(); return; }
     if (!ev.ok) { D.preview = { ...(D.preview || {}), building: false, error: ev.error || ev.reason }; renderPreview(); design(); return; }
     D.preview = { kind: ev.kind, files: ev.files, fresh: true, building: false, at: ev.at, warnings: ev.warnings || [], pages: ev.pages };
-    renderPreview(); design();
+    renderPreview(); ensurePdf().then(() => design());
   };
+  // ---- the real PDF: page breaks on the layout, and the selected block found in the file --------------------------------
+  async function ensurePdf() {
+    const p = D.preview || {};
+    const file = p.files && p.files.find(x => /\.pdf$/.test(x));
+    if (!file || p.error) { D.pdf = null; applyBreaks(); return null; }
+    const url = `${pfile(slug, file)}?v=${Math.round(p.at || 0)}`;
+    if (!D.pdf || D.pdf.url !== url) {
+      if (D.pdfLoading === url) return D.pdfWait;
+      D.pdfLoading = url;
+      D.pdfWait = openPdf(url).then(pdf => { if (D.pdfLoading === url) { D.pdf = pdf; D.pdfLoading = null; } return pdf; }).catch(() => { D.pdfLoading = null; return null; });
+      await D.pdfWait;
+    }
+    applyBreaks();
+    return D.pdf;
+  }
+  function applyBreaks() {
+    if (!D.root) return;
+    D.root.querySelectorAll("[data-studio-break],[data-studio-split]").forEach(e => { e.removeAttribute("data-studio-break"); e.removeAttribute("data-studio-split"); });
+    D.splits = []; D.breaks = {};
+    const p = D.preview || {};
+    if (!D.pdf || !p.fresh || fmtOf(D.name).kind !== "sheet") return;
+    const blocks = blocksOf().filter(b => parentOk(b));
+    D.breaks = paginate(D.pdf, blocks.map(b => ({ id: b.getAttribute("data-block"), text: nameOf(b) })));
+    let prev = 0;
+    for (const b of blocks) {
+      const r = D.breaks[b.getAttribute("data-block")];
+      if (!r) continue;
+      if (r.page > prev) b.setAttribute("data-studio-break", String(r.page + 1));
+      if (r.found && r.endPage > r.page && !isHeading(b)) { b.setAttribute("data-studio-split", ""); D.splits.push({ id: b.getAttribute("data-block"), text: `"${clip(nameOf(b), 34)}" runs over from page ${r.page + 1} onto page ${r.endPage + 1}.` }); }
+      prev = Math.max(prev, r.page);
+    }
+    D.pageCount = D.pdf.pages.length;
+    const ab = $(".abl span"); if (ab) ab.textContent = `${PAGE[D.name] || PAGE[fmtOf(D.name).kind] || fmtOf(D.name).describe}${D.pageCount ? ` · ${D.pageCount} page${D.pageCount === 1 ? "" : "s"}` : ""}`;
+  }
+  async function drawPdf() {
+    const host = $("#d-pages");
+    if (!host) return;
+    const pdf = await ensurePdf();
+    if (!pdf || !host.isConnected) { if (host.isConnected) host.innerHTML = `<div class="pvempty">${icon("warning-circle")}<b>The real file couldn't be shown</b></div>`; return; }
+    const width = Math.max(240, Math.min(host.clientWidth - 48, 900));
+    D.pdfFrames = await renderPages(pdf, host, { width });
+    D.pdfWidth = width;
+    pointAt(D.sel, true);
+  }
+  // The selected block, outlined where it is in the real file, scrolled into view.
+  function pointAt(el, quiet) {
+    const host = $("#d-pages");
+    if (!host) return;
+    host.querySelectorAll(".pdfhl").forEach(x => x.remove());
+    if (!el || !D.pdf || !D.pdfFrames || D.mode === "edit") return;
+    const block = el.closest("[data-block]") || el;
+    const r = D.breaks && D.breaks[block.getAttribute("data-block")];
+    const hit = locate(D.pdf, nameOf(el), { page: r ? r.page : 0, at: 0 });
+    if (!hit) return;
+    const box = rectOf(D.pdf, hit, Math.min(400, nameOf(el).replace(/[^a-z0-9]/gi, "").length));
+    const f = D.pdfFrames[hit.page];
+    if (!box || !f) return;
+    const hl = document.createElement("div");
+    hl.className = "pdfhl";
+    Object.assign(hl.style, { left: `${box.x * f.scale - 6}px`, top: `${box.y * f.scale - 5}px`, width: `${box.w * f.scale + 12}px`, height: `${box.h * f.scale + 10}px` });
+    f.fig.append(hl);
+    const body = host.closest(".pvbody");
+    if (body && !quiet) body.scrollTo({ top: f.fig.offsetTop + box.y * f.scale - body.clientHeight / 3, behavior: "smooth" });
+  }
+
   function renderPreview() {
     const pane = $("#d-preview"), center = $("#d-center");
     pane.hidden = D.mode === "edit";
@@ -480,10 +551,11 @@ export async function openDesign(ctx, slug, wanted) {
     if (f.kind === "deck") body = `<div class="pvempty">${icon("presentation")}<b>Decks open in PowerPoint or Keynote</b><span>Export the deck to get the editable slides.</span><button class="btn sm" data-d="export">${icon("export", "sm")}Export the deck…</button></div>`;
     else if (p.error) body = `<div class="pvempty">${icon("warning-circle")}<b>The preview couldn't be built</b><span>${esc(/stray|not in content/i.test(p.error) ? "A number in this layout isn't in the approved words. Ask the assistant to fix it, or undo the last change." : "Something in this layout stopped the build. Undo the last change, or ask the assistant.")}</span></div>`;
     else if (!p.files || !p.files.length) body = `<div class="pvempty">${p.building ? '<div class="spin"></div><b>Building the real file…</b><span>This takes a few seconds the first time.</span>' : `${icon("eye")}<b>No preview yet</b><button class="btn sm" data-d="rebuild-preview">Build the preview</button>`}</div>`;
-    else if (/\.pdf$/.test(p.files[0])) body = `<iframe class="pvpdf" src="${pfile(slug, p.files[0])}?v=${Math.round(p.at || Date.now())}#toolbar=0&navpanes=0&view=FitH" title="Preview"></iframe>`;
+    else if (/\.pdf$/.test(p.files[0])) body = `<div class="pvpages" id="d-pages"><div class="pvempty"><div class="spin"></div></div></div>`;
     else if (p.files.some(x => /\.html$/.test(x))) body = `<iframe class="pvhtml" sandbox="" src="${pfile(slug, p.files.find(x => /\.html$/.test(x)))}?v=${Math.round(p.at || Date.now())}" title="Preview"></iframe>`;
     else body = `<div class="pvframes">${p.files.filter(x => /\.png$/.test(x)).map((x, i) => `<figure><img src="${pfile(slug, x)}?v=${Math.round(p.at || Date.now())}" alt=""><figcaption>${i + 1}</figcaption></figure>`).join("")}</div>`;
     pane.innerHTML = head + `<div class="pvbody${p.building && p.files && p.files.length ? " stale" : ""}">${body}</div>`;
+    if ($("#d-pages")) drawPdf();
   }
 
   // ---- checks: what a preflight would flag ----------------------------------------------------------------------------------
@@ -498,6 +570,7 @@ export async function openDesign(ctx, slug, wanted) {
       else if (isHeading(next)) out.push({ id: b.getAttribute("data-block"), text: `"${clip(nameOf(b), 36)}" has nothing under it before the next heading.` });
     });
     const p = D.preview || {};
+    for (const s of D.splits || []) out.push(s);
     for (const w of p.warnings || []) out.push({ text: w });
     if (p.error) out.push({ text: "The real file couldn't be built from this layout." });
     return out;

@@ -103,11 +103,11 @@ function setLayout(text, layout, { images = [] } = {}) {
 
 // A revision of the approved words: the version goes up and the change is recorded in content.md's changes list, the
 // way Prism records its own revisions, so every format shows it was built from older words.
-function recordChange(text, note) {
+function recordChange(text, note, how = "design") {
   const { data } = W.frontMatter(text);
   const v = (+String(data.version || "0").replace(/^v/i, "") || 0) + 1;
   let t = frontSet(text, "version", v);
-  const line = `  - ${JSON.stringify(`v${v} · design: ${note}`)}`;
+  const line = `  - ${JSON.stringify(`v${v} · ${how}: ${note}`)}`;
   const m = /^(\uFEFF?---\r?\n)([\s\S]*?)(\r?\n---[ \t]*(\r?\n|$))/.exec(t);
   if (!m) return { text: t, version: v };
   const lines = m[2].split(/\r?\n/);

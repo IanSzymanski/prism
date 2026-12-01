@@ -4,6 +4,7 @@ const fs = require("fs"), path = require("path");
 
 const DEFAULTS = {
   workspace: null,
+  name: "",
   recent: [],
   claudePath: "",
   bashPath: "",

@@ -50,7 +50,7 @@ export function render(md, { slug, front = true, editable = false } = {}) {
   }
   const lines = body.split("\n");
   const counter = { n: 0 };
-  const wrap = (html, a, b) => editable ? `<div class="para" data-lines="${off + a}-${off + b}">${html}<button class="btn sm icon pedit" data-act="para-edit" title="Edit this paragraph">${icon("pencil-simple", "sm")}</button></div>` : html;
+  const wrap = (html, a, b) => editable ? `<div class="para" data-lines="${off + a}-${off + b}">${html}<span class="ptools"><button class="btn sm icon pedit" data-act="para-edit" title="Edit this paragraph">${icon("pencil-simple", "sm")}</button><button class="btn sm icon pcom" data-cm="new" title="Comment on this paragraph">${icon("chat-circle", "sm")}</button></span></div>` : html;
   for (let i = 0; i < lines.length;) {
     const line = lines[i];
     const check = /^\s*<!--\s*CHECK:\s*([\s\S]*?)-->\s*$/.exec(line);

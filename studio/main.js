@@ -8,6 +8,7 @@ const { Kit } = require("./lib/kit");
 const { Claude, detect, handoff } = require("./lib/claude");
 const { Settings } = require("./lib/settings");
 const H = require("./lib/history");
+const Cm = require("./lib/comments");
 const T = require("./lib/textedit");
 const Bk = require("./lib/blocks");
 const { skinCss } = require("./lib/skin");
@@ -140,7 +141,20 @@ function previewInfo(slug, name) {
 const pendingFile = slug => path.join(pieceDir(slug), ".prism", "studio", "pending.json");
 const readPending = slug => { try { return JSON.parse(readF(pendingFile(slug))) || []; } catch { return []; } };
 const writePending = (slug, list) => { fs.mkdirSync(path.dirname(pendingFile(slug)), { recursive: true }); fs.writeFileSync(pendingFile(slug), JSON.stringify(list, null, 1)); };
-const appendLog = (slug, line) => { try { fs.appendFileSync(path.join(pieceDir(slug), "log.md"), `\n- ${new Date().toISOString().slice(0, 10)} · Studio: ${line}\n`); } catch { /* no log */ } };
+const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+const appendLog = (slug, line) => { try { fs.appendFileSync(path.join(pieceDir(slug), "log.md"), `\n- ${stamp()} · Studio: ${line}\n`); } catch { /* no log */ } };
+const contentFm = dir => W.frontMatter(readF(path.join(dir, "content.md")) || "").data;
+const isApproved = fm => String(fm.status).toLowerCase() === "approved";
+// A change to approved words that didn't come with a new version (a hand edit, or an assistant turn that didn't record
+// one) gets one, so the sign-off state always sees it.
+function reviseApproved(dir, note, how) {
+  const f = path.join(dir, "content.md"), t = readF(f);
+  if (!t || !isApproved(W.frontMatter(t).data)) return null;
+  W.ensureBaseline(dir);
+  const r = Bk.recordChange(t, note, how);
+  fs.writeFileSync(f, r.text);
+  return r.version;
+}
 
 // Wording typed on a board, written into the format file, content.md and every format carrying it, then vetted.
 async function applyWording(slug, name, items, snapId) {
@@ -160,6 +174,7 @@ async function applyWording(slug, name, items, snapId) {
   }
   // Approved words changed in design mode are a revision: the version goes up and the change is recorded.
   if (touched.has("content.md") && /^status:\s*approved/m.test(files["content.md"])) {
+    W.ensureBaseline(dir);
     const note = applied.map(a => `${a.was.trim() ? `"${a.was.trim().slice(0, 60)}" to ` : "added "}"${a.now.trim().slice(0, 80)}"`).join("; ") + ` (in the ${name})`;
     files["content.md"] = Bk.recordChange(files["content.md"], note).text;
   }
@@ -279,9 +294,11 @@ const handlers = {
   "ws:forget": (_e, dir) => { settings.forget(dir); return settings.get(); },
   "pieces:list": () => W.listPieces(need()),
   "piece:get": (_e, slug) => {
+    W.ensureBaseline(pieceDir(slug));
     const d = W.pieceDetail(need(), slug);
     d.pending = readPending(slug);
     d.history = H.list(d.dir).slice(0, 30);
+    d.comments = Cm.list(d.dir);
     const missing = d.formats.filter(f => f.board === "fresh" && !fs.existsSync(path.join(d.dir, ".prism", "studio", "thumbs", `${f.name}.png`)));
     if (missing.length) Promise.all(missing.map(f => boardThumb(slug, f.name).catch(() => {}))).then(() => send("ws:changed", { slugs: [slug] }));
     return d;
@@ -445,12 +462,36 @@ const handlers = {
     const dir = pieceDir(slug), f = path.join(dir, "content.md");
     const lines = readF(f).split("\n");
     if (!(start >= 0 && end > start && end <= lines.length)) throw new Error("That paragraph moved; reopen the words and try again.");
+    W.ensureBaseline(dir);
     H.snapshot(dir, "Before editing a paragraph of the words", "words");
-    lines.splice(start, end - start, ...String(textIn).replace(/\r\n/g, "\n").trim().split("\n"));
+    const was = lines.slice(start, end).join(" ").replace(/\s+/g, " ").trim();
+    const now = String(textIn).replace(/\r\n/g, "\n").trim();
+    lines.splice(start, end - start, ...now.split("\n"));
     fs.writeFileSync(f, lines.join("\n"));
-    appendLog(slug, "Edited a paragraph of the words");
-    return true;
+    const v = reviseApproved(dir, `paragraph now reads "${now.replace(/\s+/g, " ").slice(0, 100)}"`, "edit");
+    appendLog(slug, `Edited a paragraph of the words${v ? ` (now v${v}, not approved yet)` : ""}`);
+    return { version: v };
   },
+  // Sign off the current words. The first approval of a draft goes through Prism (it clears the reviewer's checks); this
+  // approves a later version of words that were approved before.
+  "words:approve": (_e, slug) => {
+    const dir = pieceDir(slug), t = readF(path.join(dir, "content.md")) || "";
+    const fm = W.frontMatter(t).data;
+    if (!isApproved(fm)) throw new Error("Approve the first draft through Prism: it clears the reviewer's checks first.");
+    if (/<!--\s*CHECK:/.test(t)) throw new Error("Resolve the open checks before approving.");
+    W.ensureBaseline(dir);
+    const v = W.versionOf(fm);
+    W.addApproval(dir, { version: v, by: "You" });
+    appendLog(slug, `Approved the words, v${v}`);
+    return { version: v };
+  },
+  "comments:list": (_e, slug) => Cm.list(pieceDir(slug)),
+  "comments:add": (_e, slug, target, text) => { const c = Cm.add(pieceDir(slug), { target, text, author: settings.get().name }); send("comments", { slug }); return c; },
+  "comments:reply": (_e, slug, id, text) => { const c = Cm.reply(pieceDir(slug), id, { text, author: settings.get().name }); send("comments", { slug }); return c; },
+  "comments:resolve": (_e, slug, id, resolved) => { const c = Cm.resolve(pieceDir(slug), id, resolved !== false, settings.get().name); send("comments", { slug }); return c; },
+  "comments:remove": (_e, slug, id) => { Cm.remove(pieceDir(slug), id); send("comments", { slug }); return true; },
+  "history:name": (_e, slug, name) => H.snapshot(pieceDir(slug), String(name || "").trim().slice(0, 80) || "Named version", "named"),
+  "history:read": (_e, slug, id, file) => H.read(pieceDir(slug), id, file || "content.md"),
   "ws:sample": async () => {
     let dir = path.join(app.getPath("documents"), "Prism Sample"), n = 2;
     while (fs.existsSync(dir) && fs.readdirSync(dir).length) dir = path.join(app.getPath("documents"), `Prism Sample ${n++}`);
@@ -462,10 +503,21 @@ const handlers = {
   "claude:status": () => detect(settings.get()),
   "claude:send": (_e, slug, text) => {
     const dir = slug ? pieceDir(slug) : need();
+    if (slug) W.ensureBaseline(dir);
+    const before = slug ? contentFm(dir) : null;
     const snap = slug ? H.snapshot(dir, `Before: ${String(text).split("\n")[0].slice(0, 70)}`, "claude") : null;
     return claude.send({ ws, dir, text, onEvent: async ev => {
       if (ev.kind === "closed" && slug && snap) {
         const ch = H.changes(dir, snap);
+        // Sign-off: a draft Prism approved in this turn is signed off at its version; approved words it changed without
+        // recording a new version get one now, so the change shows as not approved yet.
+        const after = contentFm(dir), words = ch && ch.changed.find(c => c.file === "content.md" && !c.added && !c.removed);
+        if (!isApproved(before) && isApproved(after)) { W.addApproval(dir, { version: W.versionOf(after), by: "You", via: "Prism" }); appendLog(slug, `Approved the words, v${W.versionOf(after)}`); }
+        else if (words && isApproved(before) && isApproved(after) && W.versionOf(after) === W.versionOf(before)) {
+          const note = words.title ? `headline "${words.title.was}" to "${words.title.now}"` : `${words.paragraphs || 1} paragraph${words.paragraphs === 1 ? "" : "s"} changed`;
+          const v = reviseApproved(dir, note, "chat");
+          if (v) appendLog(slug, `The assistant changed the approved words (now v${v}, not approved yet): ${note}`);
+        }
         if (ch && ch.changed.length) {
           const entry = { role: "changes", snapshot: snap, changed: ch.changed };
           try { fs.appendFileSync(require("./lib/claude").chatFile(dir), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n"); } catch { /* chat file gone */ }
@@ -547,6 +599,12 @@ app.whenReady().then(() => {
   tools();
   protocol.handle("app", req => {
     const rel = decodeURIComponent(new URL(req.url).pathname).replace(/^\/+/, "") || "index.html";
+    // pdf.js, which draws the real file beside the layout, served from its package: just its module and its worker.
+    const pdfjs = /^vendor\/pdfjs\/(pdf\.min\.mjs|pdf\.worker\.min\.mjs)$/.exec(rel);
+    if (pdfjs) {
+      const f = path.join(path.dirname(require.resolve("pdfjs-dist/package.json")), "build", pdfjs[1]);
+      return net.fetch(url.pathToFileURL(f).toString()).then(r => new Response(r.body, { status: r.status, headers: { "content-type": "text/javascript" } }));
+    }
     const abs = path.join(UI, rel);
     if (path.relative(UI, abs).startsWith("..")) return new Response("Not found", { status: 404 });
     return net.fetch(url.pathToFileURL(abs).toString());

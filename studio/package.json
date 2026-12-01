@@ -95,5 +95,8 @@
       "category": "Office",
       "icon": "build/icon.png"
     }
+  },
+  "dependencies": {
+    "pdfjs-dist": "^5.6.205"
   }
 }

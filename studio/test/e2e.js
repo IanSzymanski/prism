@@ -186,7 +186,12 @@ async function drag(target, fromSel, toSel, where = "before") {
 
     step("design mode: the real file beside the layout");
     await page.click('#d-mode [data-v="split"]');
-    await page.waitForSelector(".pvpdf", { timeout: 120000 });
+    await page.waitForSelector(".pdfpage canvas", { timeout: 120000 });
+    await page.waitForFunction(() => document.querySelectorAll(".pdfpage canvas").length >= 2, null, { timeout: 30000 });
+    await page.waitForFunction(() => { const f = document.querySelector(".stage iframe"); return f && f.contentDocument.querySelector("[data-studio-break]"); }, null, { timeout: 30000 });
+    assert.equal(await board.locator("[data-studio-break]").first().getAttribute("data-studio-break"), "2", "the block that starts page 2 is marked on the layout");
+    await board.locator('[data-block="b02"]').click({ position: { x: 20, y: 10 } });
+    await page.waitForSelector(".pdfpage .pdfhl", { timeout: 15000 });
     await shot("08-split");
 
     step("back and export");

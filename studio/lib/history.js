@@ -21,7 +21,8 @@ function snapshot(dir, label, kind = "edit") {
   const to = path.join(histDir(dir), id);
   const files = tracked(dir);
   for (const f of files) { fs.mkdirSync(path.dirname(path.join(to, f)), { recursive: true }); fs.copyFileSync(path.join(dir, f), path.join(to, f)); }
-  fs.writeFileSync(path.join(to, "meta.json"), JSON.stringify({ id, label, kind, at: at.toISOString(), files }, null, 1));
+  const version = +(/^version:\s*v?(\d+)/m.exec(read(path.join(dir, "content.md")) || "") || [])[1] || null;
+  fs.writeFileSync(path.join(to, "meta.json"), JSON.stringify({ id, label, kind, at: at.toISOString(), files, version }, null, 1));
   prune(dir);
   return id;
 }
@@ -75,4 +76,11 @@ function restore(dir, id, label) {
   return { restored: m.files, keep };
 }
 
-module.exports = { snapshot, list, changes, restore, tracked, histDir };
+// One file as a version kept it (for comparing a version with the words now).
+function readAt(dir, id, file) {
+  const m = meta(dir, id);
+  if (!m || !m.files.includes(file)) return null;
+  return { label: m.label, at: m.at, version: m.version || null, text: read(path.join(histDir(dir), id, file)), now: read(path.join(dir, file)) };
+}
+
+module.exports = { snapshot, list, changes, restore, tracked, histDir, read: readAt };
